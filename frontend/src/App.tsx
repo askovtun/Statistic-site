@@ -46,6 +46,7 @@ import ServerRoomsPage from "./pages/ServerRoomsPage";
 import BackupCoverage from "./pages/BackupCoverage";
 import DatastoresPage from "./pages/DatastoresPage";
 import JiraCiLinks from "./pages/JiraCiLinks";
+import HelpPage from "./pages/HelpPage";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -105,6 +106,7 @@ export default function App() {
             <Route path="backup-coverage" element={<BackupCoverage />} />
             <Route path="datastores" element={<DatastoresPage />} />
             <Route path="jira-ci-links" element={<JiraCiLinks />} />
+            <Route path="help" element={<HelpPage />} />
             <Route path="admin" element={<ProtectedRoute requireAdmin><AdminPage /></ProtectedRoute>} />
           </Route>
         </Routes>

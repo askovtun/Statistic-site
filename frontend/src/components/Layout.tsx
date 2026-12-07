@@ -351,6 +351,20 @@ export default function Layout() {
             })}
           </div>
 
+          {/* Help — standalone link */}
+          <NavLink
+            to="/help"
+            className={({ isActive }) =>
+              "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors mt-1 " +
+              (isActive
+                ? "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400"
+                : "text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-slate-100")
+            }
+          >
+            <span>📖</span>
+            Довідка
+          </NavLink>
+
         </nav>
 
         {/* User info + logout */}
