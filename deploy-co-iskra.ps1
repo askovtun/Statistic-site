@@ -153,9 +153,9 @@ Write-Host "  frontend/dist -> $FrontendDest"
 Get-ChildItem "$Root\frontend\dist" | ForEach-Object {
     Copy-Item $_.FullName -Destination $FrontendDest -Recurse -Force -ToSession $s
 }
-
-Write-Host "  web.config -> $FrontendDest"
-Copy-Item "$Tmp\web.config" -Destination $FrontendDest -Force -ToSession $s
+# NOTE: web.config comes from frontend/public/web.config (bundled into dist by Vite).
+# It already contains the ARR proxy rule for /api/ → localhost:8000.
+# Do NOT overwrite it with the script-generated one (which lacks the ARR proxy rule).
 
 Write-Host "  backend/app -> $BackendDest"
 Copy-Item "$Root\backend\app" -Destination $BackendDest -Recurse -Force -ToSession $s
