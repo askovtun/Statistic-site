@@ -195,11 +195,15 @@ async def _sync_metrics(hostids: list[str]) -> None:
         hid for _, (hid, key, _) in item_meta.items()
         if key == zabbix_client.ITEM_MEM_UTILIZATION
     }
+    # Batch queries instead of N individual SQLite lookups (each opens a new connection)
+    existing_zabbix = await asyncio.to_thread(metrics_store.get_hostids_with_data, "zabbix")
+    existing_vmware_cpu = await asyncio.to_thread(metrics_store.get_hostids_with_metric, zabbix_client.ITEM_VMWARE_CPU_PCT, "zabbix")
+    existing_mem_util = await asyncio.to_thread(metrics_store.get_hostids_with_metric, zabbix_client.ITEM_MEM_UTILIZATION, "zabbix")
     new_hostids = {
         h for h in set(hostids)
-        if not metrics_store.has_data(h)
-        or (h in host_has_vmware and not metrics_store.has_metric_data(h, zabbix_client.ITEM_VMWARE_CPU_PCT))
-        or (h in host_has_mem_util and not metrics_store.has_metric_data(h, zabbix_client.ITEM_MEM_UTILIZATION))
+        if h not in existing_zabbix
+        or (h in host_has_vmware and h not in existing_vmware_cpu)
+        or (h in host_has_mem_util and h not in existing_mem_util)
     }
     if new_hostids:
         backfill_by_type: dict[str, list[str]] = {}
@@ -209,7 +213,7 @@ async def _sync_metrics(hostids: list[str]) -> None:
         history = await zabbix_client.get_recent_history(
             backfill_by_type, time_till - _BACKFILL_DAYS * 86400, time_till
         )
-        metrics_store.record_hours(_bucket_history(history, item_meta))
+        await asyncio.to_thread(metrics_store.record_hours, _bucket_history(history, item_meta))
         log.info(
             "Backfilled %d days for %d hosts (%d vmware-triggered, %d mem-util-triggered)",
             _BACKFILL_DAYS, len(new_hostids),
@@ -222,7 +226,7 @@ async def _sync_metrics(hostids: list[str]) -> None:
     history = await zabbix_client.get_recent_history(
         itemids_by_type, time_till - _HISTORY_LOOKBACK_SECONDS, time_till
     )
-    metrics_store.record_hours(_bucket_history(history, item_meta))
+    await asyncio.to_thread(metrics_store.record_hours, _bucket_history(history, item_meta))
 
     metrics_store.prune()
 
@@ -282,6 +286,7 @@ def _vcenter_perf_rows(perf: dict[str, list[dict]]) -> list[tuple[str, str, str,
                 (vcenter_client.ITEM_VC_DISK_IO, "disk_io_avg", "disk_io_min", "disk_io_max"),
                 # Health metrics — single value (no meaningful min/max distinction)
                 (vcenter_client.ITEM_VC_CPU_READY, "cpu_ready_ms", "cpu_ready_ms", "cpu_ready_ms"),
+                (vcenter_client.ITEM_VC_CPU_COSTOP, "cpu_costop_ms", "cpu_costop_ms", "cpu_costop_ms"),
                 (vcenter_client.ITEM_VC_MEM_BALLOON, "mem_balloon_kb", "mem_balloon_kb", "mem_balloon_kb"),
                 (vcenter_client.ITEM_VC_MEM_SWAPPED, "mem_swapped_kb", "mem_swapped_kb", "mem_swapped_kb"),
             ):
@@ -311,20 +316,25 @@ async def _sync_vcenter_metrics(vm_moids: dict[str, str], vcenter_vms: list[dict
 
     moids = list(set(vm_moids.values()))
 
-    # Backfill if: no vcenter data at all, OR cpu.ready data is missing
-    # (the cpu.ready counter was added after the initial backfill for some VMs)
+    # Backfill if: no vcenter data at all, OR a specific counter is missing
+    # (counters added after the initial backfill need a one-time historical fetch)
+    # Batch queries instead of N×3 individual SQLite lookups
+    existing_vc       = await asyncio.to_thread(metrics_store.get_hostids_with_data, "vcenter")
+    existing_vc_ready = await asyncio.to_thread(metrics_store.get_hostids_with_metric, vcenter_client.ITEM_VC_CPU_READY, "vcenter")
+    existing_vc_costop = await asyncio.to_thread(metrics_store.get_hostids_with_metric, vcenter_client.ITEM_VC_CPU_COSTOP, "vcenter")
     new_moids = [
         m for m in moids
-        if not metrics_store.has_data(m, source="vcenter")
-        or not metrics_store.has_metric_data(m, vcenter_client.ITEM_VC_CPU_READY, source="vcenter")
+        if m not in existing_vc
+        or m not in existing_vc_ready
+        or m not in existing_vc_costop
     ]
     if new_moids:
         perf = await vcenter_client.query_perf(new_moids, _VC_BACKFILL_DAYS)
-        metrics_store.record_hours(_vcenter_perf_rows(perf))
+        await asyncio.to_thread(metrics_store.record_hours, _vcenter_perf_rows(perf))
         log.info("Backfilled %d days of vCenter perf for %d VMs", _VC_BACKFILL_DAYS, len(new_moids))
 
     perf = await vcenter_client.query_perf(moids, _VC_INCREMENTAL_DAYS)
-    metrics_store.record_hours(_vcenter_perf_rows(perf))
+    await asyncio.to_thread(metrics_store.record_hours, _vcenter_perf_rows(perf))
 
     # Point-in-time disk-space-used % sample for this sync cycle.
     now_bucket = int(time.time()) // 3600 * 3600
@@ -334,7 +344,7 @@ async def _sync_vcenter_metrics(vm_moids: dict[str, str], vcenter_vms: list[dict
         pct = vc_by_moid.get(moid, {}).get("disk_used_pct")
         if pct is not None:
             rows.append(("vcenter", moid, vcenter_client.ITEM_VC_DISK_SPACE, now_bucket, pct, pct, pct, 1.0))
-    metrics_store.record_hours(rows)
+    await asyncio.to_thread(metrics_store.record_hours, rows)
 
 
 async def sync_all(force_metadata: bool = False) -> dict:
@@ -440,7 +450,7 @@ async def sync_all(force_metadata: bool = False) -> dict:
             )
 
             db.set("vms", active_vms)
-            _track_vm_config_changes(active_vms)
+            await asyncio.to_thread(_track_vm_config_changes, active_vms)
             db.set("decommissioned_vms", decomm_vms)
             db.set("clusters", clusters)
             db.set("zabbix_hosts", zabbix_hosts)

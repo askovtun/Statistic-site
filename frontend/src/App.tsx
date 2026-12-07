@@ -1,6 +1,10 @@
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { AuthProvider } from "./context/AuthContext";
+import ProtectedRoute from "./components/ProtectedRoute";
 import Layout from "./components/Layout";
+import LoginPage from "./pages/LoginPage";
+import AdminPage from "./pages/AdminPage";
 import Dashboard from "./pages/Dashboard";
 import Comparison from "./pages/Comparison";
 import Resources from "./pages/Resources";
@@ -56,8 +60,10 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
+        <AuthProvider>
         <Routes>
-          <Route path="/" element={<Layout />}>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
             <Route index element={<Dashboard />} />
             <Route path="comparison" element={<Comparison />} />
             <Route path="resources" element={<Resources />} />
@@ -99,8 +105,10 @@ export default function App() {
             <Route path="backup-coverage" element={<BackupCoverage />} />
             <Route path="datastores" element={<DatastoresPage />} />
             <Route path="jira-ci-links" element={<JiraCiLinks />} />
+            <Route path="admin" element={<ProtectedRoute requireAdmin><AdminPage /></ProtectedRoute>} />
           </Route>
         </Routes>
+        </AuthProvider>
       </BrowserRouter>
     </QueryClientProvider>
   );

@@ -1,3 +1,7 @@
+# Env files with real credentials (server-specific)
+_co_iskra.env
+*.env.local
+
 # Python
 __pycache__/
 *.py[cod]

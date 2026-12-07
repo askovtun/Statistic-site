@@ -198,6 +198,7 @@ class VCenterHealthItem(BaseModel):
     vcpu: int | None = None
     vram_gb: int | None = None
     cpu_ready_pct: float | None = None
+    cpu_costop_pct: float | None = None
     mem_balloon_kb: float | None = None
     mem_swapped_kb: float | None = None
     disk_used_pct: float | None = None
@@ -267,6 +268,7 @@ class VCenterHealthResponse(BaseModel):
     powered_on: int
     powered_off: int
     with_cpu_ready_warn: int
+    with_cpu_costop_warn: int = 0
     with_balloon: int
     with_swap: int
     with_snapshots: int
@@ -292,6 +294,8 @@ class VCenterHostItem(BaseModel):
     vms_with_data: int = 0
     avg_vm_cpu_ready_pct: float | None = None
     max_vm_cpu_ready_pct: float | None = None
+    avg_vm_cpu_costop_pct: float | None = None
+    max_vm_cpu_costop_pct: float | None = None
     total_vcpus: int = 0
     cpu_overcommit_ratio: float | None = None
     status: str = "ok"

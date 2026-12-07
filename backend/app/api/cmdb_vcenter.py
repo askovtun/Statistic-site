@@ -569,6 +569,25 @@ async def sync_cmdb_from_vcenter():
                 errors.append({"name": item.name, "error": "Помилка оновлення в Jira"})
             continue
 
+        # ── Physical server: sync CPU cores / RAM / IP / FQDN
+        if item.ci_type == "physical":
+            try:
+                await jira_client.update_physical_server(
+                    jira_id=item.jira_id,
+                    primary_ip=item.vc_ip      if item.ip_diff   else None,
+                    fqdn=item.vc_hostname       if item.fqdn_diff else None,
+                    cpu_cores=item.vc_vcpu      if item.vcpu_diff else None,
+                    ram_gb=item.vc_vram_gb      if item.vram_diff else None,
+                )
+                log.info("Sync: updated physical '%s' (jira_id=%s) cpu=%s ram=%s ip=%s fqdn=%s",
+                         item.name, item.jira_id, item.vc_vcpu, item.vc_vram_gb,
+                         item.vc_ip, item.vc_hostname)
+                updated += 1
+            except Exception:
+                log.exception("Sync: failed to update physical server '%s'", item.name)
+                errors.append({"name": item.name, "error": "Помилка оновлення в Jira"})
+            continue
+
         # ── VM: sync vcpu / vram / cluster / ip
         if item.ci_type != "vm":
             skipped += 1

@@ -33,11 +33,18 @@ class Settings(BaseSettings):
     zabbix_password: str = ""
     zabbix_api_token: str = ""
 
-    # vCenter (опційно — якщо vcenter_host порожній, ці метрики вимкнені)
+    # vCenter #1 (опційно — якщо vcenter_host порожній, ці метрики вимкнені)
+    vcenter_name: str = "vc1"   # префікс moid у БД, наприклад "vcsa8t"
     vcenter_host: str = ""
     vcenter_user: str = ""
     vcenter_password: str = ""
     vcenter_verify_ssl: bool = False
+
+    # vCenter #2 (опційно — другий vCenter)
+    vcenter2_name: str = "vc2"
+    vcenter2_host: str = ""
+    vcenter2_user: str = ""
+    vcenter2_password: str = ""
 
     # Analysis thresholds
     metrics_period_days: int = 30
@@ -63,6 +70,33 @@ class Settings(BaseSettings):
 
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    # Auth — Active Directory + JWT (якщо ad_server порожній — auth вимкнена)
+    ad_server: str = ""
+    ad_domain: str = "epicentrk.ua"
+    ad_base_dn: str = "DC=epicentrk,DC=ua"
+    # Service account for LDAP user search (can be empty — search disabled if not set)
+    ad_bind_user: str = ""
+    ad_bind_password: str = ""
+    jwt_secret: str = ""
+    jwt_expire_hours: int = 8
+    admin_users: str = "a.kovtun"
+
+    @property
+    def auth_enabled(self) -> bool:
+        return bool(self.ad_server and self.jwt_secret)
+
+    def admin_users_list(self) -> list[str]:
+        return [u.strip().lower() for u in self.admin_users.split(",") if u.strip()]
+
+    def vcenter_configs(self) -> list[tuple[str, str, str, str, bool]]:
+        """List of (name, host, user, password, verify_ssl) for active vCenter instances."""
+        result = []
+        if self.vcenter_host:
+            result.append((self.vcenter_name, self.vcenter_host, self.vcenter_user, self.vcenter_password, self.vcenter_verify_ssl))
+        if self.vcenter2_host:
+            result.append((self.vcenter2_name, self.vcenter2_host, self.vcenter2_user, self.vcenter2_password, self.vcenter_verify_ssl))
+        return result
 
 
 settings = Settings()

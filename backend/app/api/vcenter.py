@@ -17,6 +17,27 @@ _CPU_READY_CRIT_PCT = 10.0
 _HOST_READY_WARN_PCT = 3.0
 _HOST_READY_CRIT_PCT = 7.0
 
+_CPU_COSTOP_WARN_PCT = 1.0
+_CPU_COSTOP_CRIT_PCT = 3.0
+
+
+def _cpu_costop_recommendations(cpu_costop_pct: float) -> list[str]:
+    level = "критичний" if cpu_costop_pct >= _CPU_COSTOP_CRIT_PCT else "підвищений"
+    recs: list[str] = [
+        f"CPU Co-Stop {level} ({cpu_costop_pct:.2f}%) — ВМ завершила свій квант часу, "
+        "але суміжні vCPU ще не готові. Це ознака надмірного розподілу vCPU на хості."
+    ]
+    recs.append(
+        "Скоротіть кількість vCPU у ВМ до реально використовуваної кількості — "
+        "менше vCPU полегшує планувальнику знаходити паралельні слоти."
+    )
+    if cpu_costop_pct >= _CPU_COSTOP_CRIT_PCT:
+        recs.append(
+            "Co-Stop >3% вказує на серйозний дисбаланс: перевірте налаштування vCPU "
+            "для всіх ВМ на цьому хості або ввімкніть DRS для автоматичного балансування."
+        )
+    return recs
+
 
 def _cpu_ready_recommendations(
     cpu_ready_pct: float,
@@ -83,19 +104,31 @@ async def get_vcenter_health(
         for s in snap_cached[0]:
             snap_counts[s["vm_name"]] = snap_counts.get(s["vm_name"], 0) + 1
 
+    # Build name→moid map only for VMs that have a vCenter match
+    matched_moid_map: dict[str, str] = {
+        vm.get("name", ""): moid
+        for vm in vms
+        if vm.get("name", "").upper().startswith("VM-")
+        and (moid := vm_moid_map.get(vm.get("name", "")))
+    }
+
+    # Batch fetch all metrics in one SQL query instead of N individual queries
+    batch_metrics = metrics_store.get_vcenter_period_metrics_batch(matched_moid_map, period_days)
+
     items: list[VCenterHealthItem] = []
     for vm in vms:
         name = vm.get("name", "")
         if not name.upper().startswith("VM-"):
             continue
-        moid = vm_moid_map.get(name)
+        moid = matched_moid_map.get(name)
         if not moid:
             continue
 
         vc = vc_by_moid.get(moid, {})
-        m = metrics_store.get_vcenter_period_metrics(moid, period_days)
+        m = batch_metrics.get(name, {})
 
         cpu_ready = m.get("cpu_ready_pct")
+        cpu_costop = m.get("cpu_costop_pct")
         balloon = m.get("mem_balloon_kb")
         swapped = m.get("mem_swapped_kb")
         disk = m.get("disk_used_pct")
@@ -105,6 +138,8 @@ async def get_vcenter_health(
         recs: list[str] = []
         if cpu_ready is not None and cpu_ready >= _CPU_READY_WARN_PCT:
             recs = _cpu_ready_recommendations(cpu_ready, vcpu, cluster)
+        if cpu_costop is not None and cpu_costop >= _CPU_COSTOP_WARN_PCT:
+            recs += _cpu_costop_recommendations(cpu_costop)
 
         items.append(VCenterHealthItem(
             name=name,
@@ -115,6 +150,7 @@ async def get_vcenter_health(
             vcpu=vcpu,
             vram_gb=vm.get("vram_gb"),
             cpu_ready_pct=round(cpu_ready, 2) if cpu_ready is not None else None,
+            cpu_costop_pct=round(cpu_costop, 3) if cpu_costop is not None else None,
             mem_balloon_kb=round(balloon, 0) if balloon is not None else None,
             mem_swapped_kb=round(swapped, 0) if swapped is not None else None,
             disk_used_pct=round(disk, 1) if disk is not None else None,
@@ -125,6 +161,7 @@ async def get_vcenter_health(
     powered_on = sum(1 for i in items if i.power_state == "poweredOn")
     powered_off = sum(1 for i in items if i.power_state == "poweredOff")
     with_warn = sum(1 for i in items if i.cpu_ready_pct is not None and i.cpu_ready_pct >= _CPU_READY_WARN_PCT)
+    with_costop_warn = sum(1 for i in items if i.cpu_costop_pct is not None and i.cpu_costop_pct >= _CPU_COSTOP_WARN_PCT)
     with_balloon = sum(1 for i in items if i.mem_balloon_kb is not None and i.mem_balloon_kb > 0)
     with_swap = sum(1 for i in items if i.mem_swapped_kb is not None and i.mem_swapped_kb > 0)
     with_snaps = sum(1 for i in items if i.snapshot_count > 0)
@@ -134,6 +171,7 @@ async def get_vcenter_health(
         powered_on=powered_on,
         powered_off=powered_off,
         with_cpu_ready_warn=with_warn,
+        with_cpu_costop_warn=with_costop_warn,
         with_balloon=with_balloon,
         with_swap=with_swap,
         with_snapshots=with_snaps,
@@ -212,6 +250,8 @@ async def get_vcenter_hosts(
             vms_with_data=hr.get("vms_with_data", 0),
             avg_vm_cpu_ready_pct=avg_ready,
             max_vm_cpu_ready_pct=max_ready,
+            avg_vm_cpu_costop_pct=hr.get("avg_cpu_costop_pct"),
+            max_vm_cpu_costop_pct=hr.get("max_cpu_costop_pct"),
             total_vcpus=total_vcpus,
             cpu_overcommit_ratio=overcommit,
             status=status,
@@ -260,7 +300,7 @@ def _snap_items(raw: list[dict], vm_cluster: dict[str, str | None]) -> list[VCen
 @router.post("/vcenter/snapshots/refresh", response_model=VCenterSnapshotsResponse)
 async def refresh_snapshots():
     """Fetch current VM snapshots directly from vCenter (live call, may take ~10s)."""
-    if not vcenter_client.settings.vcenter_host:
+    if not vcenter_client.get_instances():
         raise HTTPException(status_code=503, detail="vCenter не налаштовано (VCENTER_HOST порожній)")
 
     raw = await vcenter_client.list_snapshots()

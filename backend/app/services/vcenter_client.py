@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import ssl
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
@@ -18,6 +19,31 @@ from pyVim.connect import Disconnect, SmartConnect
 from pyVmomi import vim, vmodl
 
 from app.config import settings
+
+
+@dataclass
+class VCenterInstance:
+    """Credentials and identity for one vCenter connection."""
+    name: str          # moid prefix, e.g. "vcsa8t" or "vcsa8"
+    host: str
+    user: str
+    password: str
+    verify_ssl: bool = False
+
+    def prefixed(self, raw_moid: str) -> str:
+        return f"{self.name}:{raw_moid}"
+
+    def strip_prefix(self, prefixed_moid: str) -> str:
+        prefix = f"{self.name}:"
+        return prefixed_moid[len(prefix):] if prefixed_moid.startswith(prefix) else prefixed_moid
+
+
+def get_instances() -> list[VCenterInstance]:
+    """Return all configured vCenter instances from settings."""
+    return [
+        VCenterInstance(name=name, host=host, user=user, password=pwd, verify_ssl=ssl_)
+        for name, host, user, pwd, ssl_ in settings.vcenter_configs()
+    ]
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +53,7 @@ ITEM_VC_MEM = "vc.mem.usage"
 ITEM_VC_DISK_IO = "vc.disk.usage"
 ITEM_VC_DISK_SPACE = "vc.disk.space.used_pct"
 ITEM_VC_CPU_READY = "vc.cpu.ready"    # summation ms/day; /864000 → %
+ITEM_VC_CPU_COSTOP = "vc.cpu.costop"  # summation ms/day; /864000 → %
 ITEM_VC_MEM_BALLOON = "vc.mem.balloon"  # KB (average)
 ITEM_VC_MEM_SWAPPED = "vc.mem.swapped"  # KB (average)
 
@@ -36,6 +63,7 @@ _EMPTY_VCENTER_METRICS = {
     "disk_used_pct": None, "disk_used_pct_max": None,
     "disk_io_kbps": None, "disk_io_kbps_max": None,
     "cpu_ready_pct": None,
+    "cpu_costop_pct": None,
     "mem_balloon_kb": None,
     "mem_swapped_kb": None,
 }
@@ -49,6 +77,7 @@ _COUNTERS = {
     "disk.usage": ("average", "minimum", "maximum"),
     # Scheduling contention (summation ms per 20s interval per day)
     "cpu.ready": ("summation",),
+    "cpu.costop": ("summation",),
     # Memory pressure indicators (KB, average)
     "mem.vmmemctl": ("average",),
     "mem.swapped": ("average",),
@@ -65,16 +94,9 @@ def _batched(seq: list, n: int) -> Iterator[list]:
         yield seq[i : i + n]
 
 
-def _connect():
-    if not settings.vcenter_host:
-        return None
-    context = None if settings.vcenter_verify_ssl else ssl._create_unverified_context()
-    return SmartConnect(
-        host=settings.vcenter_host,
-        user=settings.vcenter_user,
-        pwd=settings.vcenter_password,
-        sslContext=context,
-    )
+def _connect_to(vc: VCenterInstance):
+    context = None if vc.verify_ssl else ssl._create_unverified_context()
+    return SmartConnect(host=vc.host, user=vc.user, pwd=vc.password, sslContext=context)
 
 
 def _fetch_create_dates_batch(content, vm_objects: list) -> dict[str, str]:
@@ -111,11 +133,9 @@ def _fetch_create_dates_batch(content, vm_objects: list) -> dict[str, str]:
         return {}
 
 
-def _list_vms_sync() -> list[dict]:
+def _list_vms_sync(vc: VCenterInstance) -> list[dict]:
     """VM inventory: name/guest identity + current disk-space usage % + power state."""
-    si = _connect()
-    if si is None:
-        return []
+    si = _connect_to(vc)
     try:
         content = si.RetrieveContent()
         view = content.viewManager.CreateContainerView(content.rootFolder, [vim.VirtualMachine], True)
@@ -140,17 +160,16 @@ def _list_vms_sync() -> list[dict]:
             runtime_host = None
             if runtime and runtime.host is not None:
                 try:
-                    runtime_host = runtime.host._moId
+                    runtime_host = vc.prefixed(runtime.host._moId)
                 except Exception:
                     pass
-            # OS: prefer guest-reported (VMware Tools inside VM), fall back to config
             guest_os = (guest.guestFullName or None) if guest else None
             config_os = (s.config.guestFullName or None) if s.config else None
-            # numCpu/memorySizeMB are on ConfigSummary; .hardware is only on ConfigInfo
             num_cpu = getattr(s.config, "numCpu", None) if s.config else None
             mem_mb = getattr(s.config, "memorySizeMB", None) if s.config else None
+            raw_moid = vm._moId
             out.append({
-                "moid": vm._moId,
+                "moid": vc.prefixed(raw_moid),
                 "name": s.config.name,
                 "guest_hostname": guest.hostName if guest else None,
                 "guest_ip": guest.ipAddress if guest else None,
@@ -162,7 +181,8 @@ def _list_vms_sync() -> list[dict]:
                 "os_from_tools": bool(guest_os),
                 "vcpu": num_cpu or None,
                 "vram_gb": round(mem_mb / 1024) if mem_mb else None,
-                "created_at": create_dates.get(vm._moId),
+                "created_at": create_dates.get(raw_moid),
+                "vcenter": vc.name,
             })
         view.Destroy()
         return out
@@ -178,15 +198,14 @@ def _counter_ids(perf_manager) -> dict[tuple[str, str], int]:
     }
 
 
-def _query_perf_sync(moids: list[str], days: int) -> dict[str, list[dict]]:
+def _query_perf_sync(raw_moids: list[str], days: int, vc: VCenterInstance) -> dict[str, list[dict]]:
     """Daily CPU/RAM/disk.usage/cpu.ready/mem.balloon perf for the last `days` days.
 
+    Takes raw (unprefixed) moids; returns dict keyed by prefixed moids.
     Uses the Level-1 archive interval (86400s = 1 day), which by default
     retains rollups for 1 year.
     """
-    si = _connect()
-    if si is None:
-        return {}
+    si = _connect_to(vc)
     try:
         content = si.RetrieveContent()
         pm = content.perfManager
@@ -204,7 +223,7 @@ def _query_perf_sync(moids: list[str], days: int) -> dict[str, list[dict]]:
         batch_size = max(1, _MAX_QUERY_METRICS // max(1, len(metric_ids)))
 
         result: dict[str, list[dict]] = {}
-        for chunk in _batched(moids, batch_size):
+        for chunk in _batched(raw_moids, batch_size):
             specs = [
                 vim.PerformanceManager.QuerySpec(
                     entity=vim.VirtualMachine(moid, si._stub),
@@ -225,7 +244,7 @@ def _query_perf_sync(moids: list[str], days: int) -> dict[str, list[dict]]:
                         return None
                     return vals[i] / scale
 
-                result[em.entity._moId] = [
+                result[vc.prefixed(em.entity._moId)] = [
                     {
                         "timestamp": ts,
                         "cpu_avg": val(i, "cpu.usage", "average", _PCT_SCALE),
@@ -238,6 +257,7 @@ def _query_perf_sync(moids: list[str], days: int) -> dict[str, list[dict]]:
                         "disk_io_min": val(i, "disk.usage", "minimum"),
                         "disk_io_max": val(i, "disk.usage", "maximum"),
                         "cpu_ready_ms": val(i, "cpu.ready", "summation"),
+                        "cpu_costop_ms": val(i, "cpu.costop", "summation"),
                         "mem_balloon_kb": val(i, "mem.vmmemctl", "average"),
                         "mem_swapped_kb": val(i, "mem.swapped", "average"),
                     }
@@ -262,11 +282,9 @@ def _traverse_snapshots(snap_list, vm_name: str) -> list[dict]:
     return result
 
 
-def _list_snapshots_sync() -> list[dict]:
+def _list_snapshots_sync(vc: VCenterInstance) -> list[dict]:
     """Fetch all VM snapshots via PropertyCollector (single batch SOAP call)."""
-    si = _connect()
-    if si is None:
-        return []
+    si = _connect_to(vc)
     try:
         content = si.RetrieveContent()
         pc = content.propertyCollector
@@ -323,37 +341,69 @@ def _list_snapshots_sync() -> list[dict]:
         Disconnect(si)
 
 
-async def list_vms() -> list[dict]:
-    try:
-        return await asyncio.to_thread(_list_vms_sync)
-    except Exception:
-        log.exception("vCenter list_vms failed")
+async def _gather_all(fn, *args) -> list:
+    """Run fn(*args, vc) for each configured vCenter instance; merge list results."""
+    instances = get_instances()
+    if not instances:
         return []
+    results = await asyncio.gather(
+        *[asyncio.to_thread(fn, *args, vc) for vc in instances],
+        return_exceptions=True,
+    )
+    merged = []
+    for vc, r in zip(instances, results):
+        if isinstance(r, Exception):
+            log.exception("vCenter %s call failed", vc.name)
+        else:
+            merged.extend(r)
+    return merged
 
 
-async def query_perf(moids: list[str], days: int) -> dict[str, list[dict]]:
-    if not moids:
+async def list_vms() -> list[dict]:
+    return await _gather_all(_list_vms_sync)
+
+
+async def query_perf(prefixed_moids: list[str], days: int) -> dict[str, list[dict]]:
+    """Query perf for a list of prefixed moids, routing each to its vCenter."""
+    if not prefixed_moids:
         return {}
-    try:
-        return await asyncio.to_thread(_query_perf_sync, moids, days)
-    except Exception:
-        log.exception("vCenter query_perf failed")
-        return {}
+    instances = get_instances()
+    vc_by_name = {vc.name: vc for vc in instances}
+
+    # Group raw moids by their vCenter prefix
+    grouped: dict[str, list[str]] = {}
+    for pm in prefixed_moids:
+        if ":" in pm:
+            vc_name, raw = pm.split(":", 1)
+        else:
+            vc_name = instances[0].name if instances else "vc1"
+            raw = pm
+        grouped.setdefault(vc_name, []).append(raw)
+
+    results = await asyncio.gather(
+        *[
+            asyncio.to_thread(_query_perf_sync, raw_list, days, vc_by_name[vc_name])
+            for vc_name, raw_list in grouped.items()
+            if vc_name in vc_by_name
+        ],
+        return_exceptions=True,
+    )
+    merged: dict[str, list[dict]] = {}
+    for r in results:
+        if isinstance(r, Exception):
+            log.exception("vCenter query_perf failed")
+        else:
+            merged.update(r)
+    return merged
 
 
 async def list_snapshots() -> list[dict]:
-    try:
-        return await asyncio.to_thread(_list_snapshots_sync)
-    except Exception:
-        log.exception("vCenter list_snapshots failed")
-        return []
+    return await _gather_all(_list_snapshots_sync)
 
 
-def _list_hosts_sync() -> list[dict]:
+def _list_hosts_sync(vc: VCenterInstance) -> list[dict]:
     """ESXi host inventory: name, cluster, CPU cores, RAM, current utilization %."""
-    si = _connect()
-    if si is None:
-        return []
+    si = _connect_to(vc)
     try:
         content = si.RetrieveContent()
         pc = content.propertyCollector
@@ -499,8 +549,9 @@ def _list_hosts_sync() -> list[dict]:
             storage_tb = round(ds_bytes / (1024 ** 4), 1) if ds_bytes else None
 
             hosts.append({
-                "moid": moid,
+                "moid": vc.prefixed(moid),
                 "name": pd.get("name", moid),
+                "vcenter": vc.name,
                 "cluster": cluster,
                 "datacenter": datacenter,
                 "num_cpu_cores": num_cores,
@@ -527,23 +578,17 @@ def _list_hosts_sync() -> list[dict]:
 
 
 async def list_hosts() -> list[dict]:
-    try:
-        return await asyncio.to_thread(_list_hosts_sync)
-    except Exception:
-        log.exception("vCenter list_hosts failed")
-        return []
+    return await _gather_all(_list_hosts_sync)
 
 
-def _list_cluster_storage_sync() -> dict[str, dict]:
+def _list_cluster_storage_sync(vc: VCenterInstance) -> dict[str, dict]:
     """Per-cluster datastore capacity and free space (bytes → GB).
 
     Uses PropertyCollector for a single batch SOAP call: first fetch
     ClusterComputeResource → datastore refs, then fetch datastore summaries.
     Only accessible datastores are counted.
     """
-    si = _connect()
-    if si is None:
-        return {}
+    si = _connect_to(vc)
     try:
         content = si.RetrieveContent()
         pc = content.propertyCollector
@@ -615,18 +660,25 @@ def _list_cluster_storage_sync() -> dict[str, dict]:
 
 
 async def list_cluster_storage() -> dict[str, dict]:
-    try:
-        return await asyncio.to_thread(_list_cluster_storage_sync)
-    except Exception:
-        log.exception("vCenter list_cluster_storage failed")
+    instances = get_instances()
+    if not instances:
         return {}
+    results = await asyncio.gather(
+        *[asyncio.to_thread(_list_cluster_storage_sync, vc) for vc in instances],
+        return_exceptions=True,
+    )
+    merged: dict[str, dict] = {}
+    for vc, r in zip(instances, results):
+        if isinstance(r, Exception):
+            log.exception("vCenter %s list_cluster_storage failed", vc.name)
+        else:
+            merged.update(r)
+    return merged
 
 
-def _list_datastores_sync() -> list[dict]:
+def _list_datastores_sync(vc: VCenterInstance) -> list[dict]:
     """Enumerate all datastores: name, type, capacity/free/used%, accessible, cluster."""
-    si = _connect()
-    if si is None:
-        return []
+    si = _connect_to(vc)
     try:
         content = si.RetrieveContent()
         pc = content.propertyCollector
@@ -714,8 +766,4 @@ def _list_datastores_sync() -> list[dict]:
 
 
 async def list_datastores() -> list[dict]:
-    try:
-        return await asyncio.to_thread(_list_datastores_sync)
-    except Exception:
-        log.exception("vCenter list_datastores failed")
-        return []
+    return await _gather_all(_list_datastores_sync)

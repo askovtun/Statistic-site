@@ -543,6 +543,8 @@ async def update_physical_server(
     jira_id: str,
     primary_ip: str | None = None,
     fqdn: str | None = None,
+    cpu_cores: int | None = None,
+    ram_gb: int | None = None,
 ) -> dict:
     """Update Physical Server fields in Jira CMDB. Only provided fields are changed."""
     async with httpx.AsyncClient(verify=settings.ssl_verify) as client:
@@ -562,6 +564,10 @@ async def update_physical_server(
             _attr("Primary IP", primary_ip)
         if fqdn is not None:
             _attr("FQDN", fqdn)
+        if cpu_cores is not None:
+            _attr("CPU Cores", str(cpu_cores))
+        if ram_gb is not None:
+            _attr("RAM GB", str(ram_gb))
 
         if not attrs:
             return {}

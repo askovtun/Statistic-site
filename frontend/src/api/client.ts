@@ -1,15 +1,28 @@
 const BASE = import.meta.env.VITE_API_URL ?? "";
 
+const TOKEN_KEY = "stat_jwt";
+
+function getToken(): string | null {
+  try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const token = getToken();
+  const h: Record<string, string> = { ...extra };
+  if (token) h["Authorization"] = `Bearer ${token}`;
+  return h;
+}
+
 const FETCH_OPTS: RequestInit = { credentials: "same-origin" };
 
 async function apiFetch<T>(path: string): Promise<T> {
-  const r = await fetch(`${BASE}${path}`, FETCH_OPTS);
+  const r = await fetch(`${BASE}${path}`, { ...FETCH_OPTS, headers: authHeaders() });
   if (!r.ok) throw new Error(`API ${path} → ${r.status} ${r.statusText}`);
   return r.json() as Promise<T>;
 }
 
 async function apiPost<T>(path: string): Promise<T> {
-  const r = await fetch(`${BASE}${path}`, { ...FETCH_OPTS, method: "POST" });
+  const r = await fetch(`${BASE}${path}`, { ...FETCH_OPTS, method: "POST", headers: authHeaders() });
   if (!r.ok) throw new Error(`API ${path} → ${r.status} ${r.statusText}`);
   return r.json() as Promise<T>;
 }
@@ -18,10 +31,24 @@ async function apiPostJson<T>(path: string, body: unknown): Promise<T> {
   const r = await fetch(`${BASE}${path}`, {
     ...FETCH_OPTS,
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
   });
   if (!r.ok) throw new Error(`API ${path} → ${r.status} ${r.statusText}`);
+  return r.json() as Promise<T>;
+}
+
+async function apiWithToken<T>(method: string, path: string, token: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { "Authorization": `Bearer ${token}` };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const r = await fetch(`${BASE}${path}`, {
+    ...FETCH_OPTS,
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) throw new Error(`API ${path} → ${r.status} ${r.statusText}`);
+  if (r.status === 204) return undefined as T;
   return r.json() as Promise<T>;
 }
 
@@ -204,6 +231,7 @@ export interface VCenterHealthItem {
   vcpu: number | null;
   vram_gb: number | null;
   cpu_ready_pct: number | null;
+  cpu_costop_pct: number | null;
   mem_balloon_kb: number | null;
   mem_swapped_kb: number | null;
   disk_used_pct: number | null;
@@ -224,6 +252,8 @@ export interface VCenterHostItem {
   vms_with_data: number;
   avg_vm_cpu_ready_pct: number | null;
   max_vm_cpu_ready_pct: number | null;
+  avg_vm_cpu_costop_pct: number | null;
+  max_vm_cpu_costop_pct: number | null;
   total_vcpus: number;
   cpu_overcommit_ratio: number | null;
   status: "ok" | "warning" | "critical";
@@ -242,6 +272,7 @@ export interface VCenterHealthResponse {
   powered_on: number;
   powered_off: number;
   with_cpu_ready_warn: number;
+  with_cpu_costop_warn: number;
   with_balloon: number;
   with_swap: number;
   with_snapshots: number;
@@ -1227,7 +1258,61 @@ export interface NvdUpdateStatus {
   result: { total_inserted: number; total_results: number; pages: number } | null;
 }
 
+// ── Auth types ────────────────────────────────────────────────────────────────
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
+  username: string;
+  is_admin: boolean;
+}
+
+export interface MeResponse {
+  username: string;
+  is_admin: boolean;
+  nav: Record<string, boolean>;
+}
+
 export const api = {
+  // ── Auth ──────────────────────────────────────────────────────────────────
+  authLogin: (username: string, password: string) =>
+    apiPostJson<LoginResponse>("/api/auth/login", { username, password }),
+  authMe: (token: string) =>
+    apiWithToken<MeResponse>("GET", "/api/auth/me", token),
+  authLogout: (token: string) =>
+    apiWithToken<{ ok: boolean }>("POST", "/api/auth/logout", token),
+
+  // ── Admin ─────────────────────────────────────────────────────────────────
+  adminSearchUsers: (token: string, q: string) =>
+    apiWithToken<{ username: string; display_name: string }[]>(
+      "GET", `/api/admin/users/search?q=${encodeURIComponent(q)}`, token
+    ),
+  adminGetUsers: (token: string) =>
+    apiWithToken<{ username: string; is_admin: boolean; created_at: string }[]>("GET", "/api/admin/users", token),
+  adminAddUser: (token: string, username: string, is_admin: boolean) =>
+    apiWithToken<{ username: string; is_admin: boolean }>("POST", "/api/admin/users", token, { username, is_admin }),
+  adminDeleteUser: (token: string, username: string) =>
+    apiWithToken<void>("DELETE", `/api/admin/users/${encodeURIComponent(username)}`, token),
+  adminSetAdmin: (token: string, username: string, is_admin: boolean) =>
+    apiWithToken<{ username: string; is_admin: boolean }>("PATCH", `/api/admin/users/${encodeURIComponent(username)}`, token, { username, is_admin }),
+  adminGetNav: (token: string, username: string) =>
+    apiWithToken<Record<string, boolean>>("GET", `/api/admin/nav/${encodeURIComponent(username)}`, token),
+  adminSetNav: (token: string, username: string, section_id: string, visible: boolean) =>
+    apiWithToken<{ username: string; section_id: string; visible: boolean }>(
+      "PUT", `/api/admin/nav/${encodeURIComponent(username)}/${section_id}?visible=${visible}`, token
+    ),
+  adminResetNav: (token: string, username: string) =>
+    apiWithToken<{ ok: boolean }>("DELETE", `/api/admin/nav/${encodeURIComponent(username)}`, token),
+
+  // ── User self-service nav ─────────────────────────────────────────────────
+  userGetNav: () =>
+    apiFetch<Record<string, boolean>>("/api/user/nav"),
+  userSetNav: (section_id: string, visible: boolean) => {
+    const token = getToken() ?? "";
+    return apiWithToken<Record<string, boolean>>("PUT", `/api/user/nav/${section_id}?visible=${visible}`, token);
+  },
+
+  // ── Data ──────────────────────────────────────────────────────────────────
   comparison: () => apiFetch<ComparisonResponse>("/api/comparison"),
   resources: (days?: number) =>
     apiFetch<ResourceResponse>(`/api/resources${days ? `?period_days=${days}` : ""}`),

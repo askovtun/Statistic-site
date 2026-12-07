@@ -2,8 +2,9 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api import (
     applications, backup_coverage, capacity, clusters, cmdb_completeness, cmdb_stats,
@@ -13,9 +14,10 @@ from app.api import (
     physical_servers, power_state, resources, security, server_rooms, sync, topology,
     uptime, vcenter, vcenter_new_vms, vm_age, vm_changes, vm_migrations, vuln_scan,
     zabbix_problems, zabbix_trends, zombie_servers,
+    auth as auth_router, admin as admin_router,
 )
 from app.config import settings
-from app.services import sync_service
+from app.services import sync_service, auth_service, db as db_service
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +35,9 @@ async def _periodic_sync_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Ensure configured admin users exist in the DB
+    if settings.admin_users_list():
+        db_service.auth_ensure_admins(settings.admin_users_list())
     task = asyncio.create_task(_periodic_sync_loop())
     yield
     task.cancel()
@@ -53,6 +58,37 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+_AUTH_SKIP = ("/api/auth/login", "/api/auth/logout", "/api/health")
+
+
+@app.middleware("http")
+async def jwt_middleware(request: Request, call_next):
+    """Validate JWT for all /api/* routes when auth is enabled."""
+    if not settings.auth_enabled:
+        request.state.username = "anonymous"
+        return await call_next(request)
+
+    path = request.url.path
+    if any(path.startswith(p) for p in _AUTH_SKIP):
+        return await call_next(request)
+
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+
+    token = auth_header[7:]
+    username = auth_service.decode_token(token, settings.jwt_secret)
+    if not username:
+        return JSONResponse(status_code=401, content={"detail": "Token expired or invalid"})
+
+    if not db_service.auth_is_allowed(username):
+        return JSONResponse(status_code=403, content={"detail": "Access denied"})
+
+    request.state.username = username
+    return await call_next(request)
+
+app.include_router(auth_router.router, prefix="/api")
+app.include_router(admin_router.router, prefix="/api")
 app.include_router(comparison.router, prefix="/api")
 app.include_router(resources.router, prefix="/api")
 app.include_router(clusters.router, prefix="/api")

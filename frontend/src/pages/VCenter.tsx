@@ -77,7 +77,7 @@ function HostStatusBadge({ status }: { status: string }) {
 
 // ── Health tab ────────────────────────────────────────────────────────────────
 
-type HealthSortKey = "name" | "cluster" | "cpu_ready_pct" | "mem_balloon_kb" | "mem_swapped_kb" | "disk_used_pct";
+type HealthSortKey = "name" | "cluster" | "cpu_ready_pct" | "cpu_costop_pct" | "mem_balloon_kb" | "mem_swapped_kb" | "disk_used_pct";
 
 function rowBg(item: VCenterHealthItem) {
   if (item.cpu_ready_pct != null && item.cpu_ready_pct >= 10) return "bg-red-50 hover:bg-red-100";
@@ -95,6 +95,7 @@ function HealthTab({ days }: { days: number }) {
   const [clusterFilter, setClusterFilter] = useState("");
   const [powerFilter, setPowerFilter] = useState("all");
   const [cpuReadyFilter, setCpuReadyFilter] = useState(false);
+  const [costopFilter, setCostopFilter] = useState(false);
   const [balloonFilter, setBalloonFilter] = useState(false);
   const [swapFilter, setSwapFilter] = useState(false);
   const [snapshotFilter, setSnapshotFilter] = useState(false);
@@ -136,6 +137,7 @@ function HealthTab({ days }: { days: number }) {
     if (powerFilter === "off" && i.power_state !== "poweredOff") return false;
     if (clusterFilter && i.cluster !== clusterFilter) return false;
     if (cpuReadyFilter && (i.cpu_ready_pct == null || i.cpu_ready_pct < 5)) return false;
+    if (costopFilter && (i.cpu_costop_pct == null || i.cpu_costop_pct < 1)) return false;
     if (balloonFilter && (i.mem_balloon_kb == null || i.mem_balloon_kb === 0)) return false;
     if (swapFilter && (i.mem_swapped_kb == null || i.mem_swapped_kb === 0)) return false;
     if (snapshotFilter && i.snapshot_count === 0) return false;
@@ -178,6 +180,13 @@ function HealthTab({ days }: { days: number }) {
               onClick={() => { setCpuReadyFilter((f) => !f); setPage(1); }}
               className={`px-3 py-1.5 rounded-full text-sm font-medium border transition ${cpuReadyFilter ? "bg-amber-500 text-white border-amber-500" : "bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100"}`}>
               CPU Ready ≥5%: {data.with_cpu_ready_warn} ВМ
+            </button>
+          )}
+          {(data.with_cpu_costop_warn ?? 0) > 0 && (
+            <button
+              onClick={() => { setCostopFilter((f) => !f); setPage(1); }}
+              className={`px-3 py-1.5 rounded-full text-sm font-medium border transition ${costopFilter ? "bg-orange-500 text-white border-orange-500" : "bg-orange-50 text-orange-700 border-orange-300 hover:bg-orange-100"}`}>
+              Co-Stop ≥1%: {data.with_cpu_costop_warn} ВМ
             </button>
           )}
           {data.with_balloon > 0 && (
@@ -226,6 +235,7 @@ function HealthTab({ days }: { days: number }) {
                 <th className="px-3 py-3 text-left">Стан</th>
                 <th className="px-3 py-3 text-left">vCPU / vRAM</th>
                 <SortTh k="cpu_ready_pct" label="CPU Ready %" />
+                <SortTh k="cpu_costop_pct" label="Co-Stop %" />
                 <SortTh k="mem_balloon_kb" label="Balloon" />
                 <SortTh k="mem_swapped_kb" label="Swap" />
                 <SortTh k="disk_used_pct" label="Диск %" />
@@ -264,6 +274,11 @@ function HealthTab({ days }: { days: number }) {
                         {item.vcpu != null ? `${item.vcpu}c` : "—"} / {item.vram_gb != null ? `${item.vram_gb}GB` : "—"}
                       </td>
                       <td className="px-3 py-2.5"><ReadyBar pct={item.cpu_ready_pct} /></td>
+                      <td className="px-3 py-2.5">
+                        {item.cpu_costop_pct != null
+                          ? <span className={`text-xs font-medium ${item.cpu_costop_pct >= 3 ? "text-red-700" : item.cpu_costop_pct >= 1 ? "text-orange-600" : "text-gray-500"}`}>{item.cpu_costop_pct.toFixed(3)}%</span>
+                          : <span className="text-gray-300 text-xs">—</span>}
+                      </td>
                       <td className="px-3 py-2.5"><MemKb kb={item.mem_balloon_kb} /></td>
                       <td className="px-3 py-2.5"><MemKb kb={item.mem_swapped_kb} /></td>
                       <td className="px-3 py-2.5 text-xs text-gray-600">
@@ -277,7 +292,7 @@ function HealthTab({ days }: { days: number }) {
                     </tr>
                     {isExpanded && hasRecs && (
                       <tr key={`${item.name}-recs`} className="bg-red-50 border-l-4 border-red-400">
-                        <td colSpan={10} className="px-4 py-3">
+                        <td colSpan={11} className="px-4 py-3">
                           <p className="text-xs font-semibold text-red-700 mb-1.5">Рекомендації для {item.name}:</p>
                           <ul className="space-y-1">
                             {item.recommendations.map((r, i) => (
@@ -313,7 +328,7 @@ function HealthTab({ days }: { days: number }) {
 
 // ── Hosts (hypervisors) tab ───────────────────────────────────────────────────
 
-type HostSortKey = "name" | "cluster" | "cpu_usage_pct" | "mem_usage_pct" | "avg_vm_cpu_ready_pct" | "max_vm_cpu_ready_pct" | "vm_count" | "cpu_overcommit_ratio";
+type HostSortKey = "name" | "cluster" | "cpu_usage_pct" | "mem_usage_pct" | "avg_vm_cpu_ready_pct" | "max_vm_cpu_ready_pct" | "avg_vm_cpu_costop_pct" | "vm_count" | "cpu_overcommit_ratio";
 
 function HostsTab({ days }: { days: number }) {
   const { data, isLoading, error } = useQuery({
@@ -428,6 +443,7 @@ function HostsTab({ days }: { days: number }) {
                   <SortTh k="cpu_overcommit_ratio" label="vCPU:Core" title="CPU Overcommit Ratio = сума vCPU всіх ВМ / фізичні ядра хоста. Жовтий >4:1, Червоний >6:1" />
                   <SortTh k="avg_vm_cpu_ready_pct" label="CPU Ready (сер.)" title="Середнє CPU Ready % серед усіх ВМ на цьому хості" />
                   <SortTh k="max_vm_cpu_ready_pct" label="CPU Ready (макс.)" title="Максимальне CPU Ready % серед ВМ на цьому хості" />
+                  <SortTh k="avg_vm_cpu_costop_pct" label="Co-Stop (сер.)" title="Середнє CPU Co-Stop % — ВМ очікує на суміжні vCPU" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -452,6 +468,11 @@ function HostsTab({ days }: { days: number }) {
                     </td>
                     <td className="px-3 py-2.5"><ReadyBar pct={h.avg_vm_cpu_ready_pct} /></td>
                     <td className="px-3 py-2.5"><ReadyBar pct={h.max_vm_cpu_ready_pct} /></td>
+                    <td className="px-3 py-2.5 text-xs">
+                      {h.avg_vm_cpu_costop_pct != null
+                        ? <span className={h.avg_vm_cpu_costop_pct >= 3 ? "text-red-700 font-medium" : h.avg_vm_cpu_costop_pct >= 1 ? "text-orange-600 font-medium" : "text-gray-500"}>{h.avg_vm_cpu_costop_pct.toFixed(3)}%</span>
+                        : <span className="text-gray-300">—</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>

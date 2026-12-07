@@ -13,6 +13,7 @@ from app.services import db
 from app.services.vcenter_client import (
     _EMPTY_VCENTER_METRICS,
     ITEM_VC_CPU,
+    ITEM_VC_CPU_COSTOP,
     ITEM_VC_CPU_READY,
     ITEM_VC_DISK_IO,
     ITEM_VC_DISK_SPACE,
@@ -61,6 +62,25 @@ def has_metric_data(hostid: str, metric: str, source: str = "zabbix") -> bool:
             (source, hostid, metric),
         ).fetchone()
     return row is not None
+
+
+def get_hostids_with_data(source: str = "zabbix") -> set[str]:
+    """Return all hostids that have stored data for the given source (single batch query)."""
+    with db._connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT hostid FROM metric_hourly WHERE source = ?", (source,)
+        ).fetchall()
+    return {r[0] for r in rows}
+
+
+def get_hostids_with_metric(metric: str, source: str = "zabbix") -> set[str]:
+    """Return hostids that have the given metric stored (single batch query)."""
+    with db._connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT hostid FROM metric_hourly WHERE source = ? AND metric = ?",
+            (source, metric),
+        ).fetchall()
+    return {r[0] for r in rows}
 
 
 def _aggregate(hostid: str, period_days: int, source: str) -> dict[str, dict[str, float]]:
@@ -225,11 +245,15 @@ def get_vcenter_period_metrics(moid: str, period_days: int) -> dict[str, float |
         m["disk_used_pct"] = vals[ITEM_VC_DISK_SPACE]["avg"]
         m["disk_used_pct_max"] = vals[ITEM_VC_DISK_SPACE]["max"]
 
-    # cpu.ready: daily summation in ms → %
+    # cpu.ready / cpu.costop: daily summation in ms → %
     # Formula: sum_ms_per_day / (4320 samples × 20000ms) × 100 = sum_ms / 864000
     if ITEM_VC_CPU_READY in vals:
         raw = vals[ITEM_VC_CPU_READY]["avg"]
         m["cpu_ready_pct"] = raw / 864000.0 if raw is not None else None
+
+    if ITEM_VC_CPU_COSTOP in vals:
+        raw = vals[ITEM_VC_CPU_COSTOP]["avg"]
+        m["cpu_costop_pct"] = raw / 864000.0 if raw is not None else None
 
     if ITEM_VC_MEM_BALLOON in vals:
         m["mem_balloon_kb"] = vals[ITEM_VC_MEM_BALLOON]["avg"]
@@ -318,11 +342,11 @@ def get_vm_cpu_ready_by_host(
     vm_host_map: dict[str, str],
     period_days: int,
 ) -> dict[str, dict]:
-    """Aggregate VM CPU Ready % per ESXi host (single SQL query).
+    """Aggregate VM CPU Ready % and Co-Stop % per ESXi host.
 
-    Returns {host_moid: {vm_count, vms_with_data, avg_cpu_ready_pct, max_cpu_ready_pct}}.
+    Returns {host_moid: {vm_count, vms_with_data, avg_cpu_ready_pct, max_cpu_ready_pct,
+                          avg_cpu_costop_pct, max_cpu_costop_pct}}.
     """
-    # vm_name → vm_moid, vm_name → host_moid
     moid_to_host: dict[str, str] = {}
     for vm_name, vm_moid in vm_moid_map.items():
         host_moid = vm_host_map.get(vm_name)
@@ -339,33 +363,41 @@ def get_vm_cpu_ready_by_host(
     cutoff = int(time.time()) - period_days * 86400
     moids = list(moid_to_host.keys())
     placeholders = ",".join("?" * len(moids))
-    with db._connect() as conn:
-        rows = conn.execute(
-            f"SELECT hostid, SUM(avg * num) / SUM(num) AS w_avg "
-            f"FROM metric_hourly "
-            f"WHERE source = 'vcenter' AND metric = ? AND hostid IN ({placeholders}) "
-            f"AND hour_clock >= ? AND num > 0 GROUP BY hostid",
-            [ITEM_VC_CPU_READY, *moids, cutoff],
-        ).fetchall()
 
-    # /864000 converts daily summation ms → %
-    vm_ready: dict[str, float] = {r[0]: r[1] / 864000.0 for r in rows}
+    def _query_metric(metric_key: str) -> dict[str, float]:
+        with db._connect() as conn:
+            rows = conn.execute(
+                f"SELECT hostid, SUM(avg * num) / SUM(num) AS w_avg "
+                f"FROM metric_hourly "
+                f"WHERE source = 'vcenter' AND metric = ? AND hostid IN ({placeholders}) "
+                f"AND hour_clock >= ? AND num > 0 GROUP BY hostid",
+                [metric_key, *moids, cutoff],
+            ).fetchall()
+        return {r[0]: r[1] / 864000.0 for r in rows}
+
+    vm_ready = _query_metric(ITEM_VC_CPU_READY)
+    vm_costop = _query_metric(ITEM_VC_CPU_COSTOP)
 
     host_ready: dict[str, list[float]] = {}
+    host_costop: dict[str, list[float]] = {}
     for vm_moid, host_moid in moid_to_host.items():
-        pct = vm_ready.get(vm_moid)
-        if pct is not None:
+        if (pct := vm_ready.get(vm_moid)) is not None:
             host_ready.setdefault(host_moid, []).append(pct)
+        if (pct := vm_costop.get(vm_moid)) is not None:
+            host_costop.setdefault(host_moid, []).append(pct)
 
     result: dict[str, dict] = {}
     all_host_moids = set(moid_to_host.values())
     for host_moid in all_host_moids:
         pcts = host_ready.get(host_moid, [])
+        cpcts = host_costop.get(host_moid, [])
         result[host_moid] = {
             "vm_count": host_vm_count.get(host_moid, 0),
             "vms_with_data": len(pcts),
             "avg_cpu_ready_pct": round(sum(pcts) / len(pcts), 2) if pcts else None,
             "max_cpu_ready_pct": round(max(pcts), 2) if pcts else None,
+            "avg_cpu_costop_pct": round(sum(cpcts) / len(cpcts), 2) if cpcts else None,
+            "max_cpu_costop_pct": round(max(cpcts), 2) if cpcts else None,
         }
     return result
 
@@ -552,6 +584,10 @@ def get_vcenter_period_metrics_batch(
         if ITEM_VC_CPU_READY in vals:
             raw = vals[ITEM_VC_CPU_READY]["avg"]
             m["cpu_ready_pct"] = raw / 864000.0 if raw is not None else None
+
+        if ITEM_VC_CPU_COSTOP in vals:
+            raw = vals[ITEM_VC_CPU_COSTOP]["avg"]
+            m["cpu_costop_pct"] = raw / 864000.0 if raw is not None else None
 
         if ITEM_VC_MEM_BALLOON in vals:
             m["mem_balloon_kb"] = vals[ITEM_VC_MEM_BALLOON]["avg"]

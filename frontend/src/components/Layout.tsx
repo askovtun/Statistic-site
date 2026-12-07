@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { useAuth } from "../context/AuthContext";
 import GlobalSearch from "./GlobalSearch";
+import NavSettingsModal from "./NavSettingsModal";
 
 // ── Nav structure ─────────────────────────────────────────────────────────────
 
@@ -203,14 +205,29 @@ function NavGroupBlock({
 
 export default function Layout() {
   const location = useLocation();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { user, logout } = useAuth();
+  const [navSettingsOpen, setNavSettingsOpen] = useState(false);
   const [polling, setPolling] = useState(false);
   const [dark, setDark] = useState(initDark);
+
+  // Filter nav groups based on user's visibility settings
+  const visibleGroups = NAV_GROUPS.filter((g) => {
+    if (!user) return true; // should not happen (ProtectedRoute), but safe
+    // dashboard group is controlled by "dashboard" section id, but it's not a group — keep groups only
+    const vis = user.nav[g.id];
+    return vis !== false; // undefined = visible by default
+  });
+
+  const handleLogout = () => {
+    logout();
+    navigate("/login", { replace: true });
+  };
 
   // Which groups are open (persisted to localStorage)
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => {
     const stored = loadOpenGroups();
-    // Always open the group that contains the current route
     const activeGroup = NAV_GROUPS.find((g) =>
       g.items.some((i) => i.to === location.pathname)
     );
@@ -257,14 +274,13 @@ export default function Layout() {
   const { data: status } = useQuery({
     queryKey: ["sync-status"],
     queryFn: api.syncStatus,
-    refetchInterval: polling ? 3000 : false,
+    // Always poll every 8s so all users see when another user triggers sync
+    refetchInterval: 8_000,
   });
 
   useEffect(() => {
     if (!status) return;
-    if (status.in_progress) {
-      setPolling(true);
-    } else if (polling) {
+    if (!status.in_progress && polling) {
       setPolling(false);
       queryClient.invalidateQueries();
     }
@@ -279,38 +295,97 @@ export default function Layout() {
   return (
     <div className="flex h-screen bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-slate-100">
       <aside className="w-56 bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-800 flex flex-col shadow-sm flex-shrink-0 print:hidden">
-        <div className="px-5 py-4 border-b border-gray-200 dark:border-slate-800">
-          <span className="font-bold text-lg text-blue-700 dark:text-blue-400">Statistic-site</span>
-          <p className="text-xs text-gray-400 dark:text-slate-500 mt-0.5">Infrastructure Analytics</p>
+        <div className="px-5 py-4 border-b border-gray-200 dark:border-slate-800 flex items-start justify-between">
+          <div>
+            <span className="font-bold text-lg text-blue-700 dark:text-blue-400">Statistic-site</span>
+            <p className="text-xs text-gray-400 dark:text-slate-500 mt-0.5">Infrastructure Analytics</p>
+          </div>
+          {user?.is_admin && (
+            <NavLink
+              to="/admin"
+              title="Адмін-панель"
+              className={({ isActive }) =>
+                "mt-0.5 p-1.5 rounded-lg transition-colors text-base " +
+                (isActive
+                  ? "bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400"
+                  : "text-gray-400 dark:text-slate-500 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-700 dark:hover:text-slate-200")
+              }
+            >
+              ⚙️
+            </NavLink>
+          )}
         </div>
 
         <nav className="flex-1 py-2 px-2 space-y-0.5 overflow-y-auto">
-          {/* Dashboard — standalone link */}
-          <NavLink
-            to="/"
-            end
-            className={({ isActive }) =>
-              "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors " +
-              (isActive
-                ? "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400"
-                : "text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-slate-100")
-            }
-          >
-            <span>📊</span>
-            Дашборд
-          </NavLink>
+          {/* Dashboard — standalone link (visible unless explicitly hidden) */}
+          {user?.nav["dashboard"] !== false && (
+            <NavLink
+              to="/"
+              end
+              className={({ isActive }) =>
+                "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors " +
+                (isActive
+                  ? "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400"
+                  : "text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-slate-100")
+              }
+            >
+              <span>📊</span>
+              Дашборд
+            </NavLink>
+          )}
 
           <div className="pt-1 space-y-0.5">
-            {NAV_GROUPS.map((group) => (
-              <NavGroupBlock
-                key={group.id}
-                group={group}
-                open={openGroups.has(group.id)}
-                onToggle={() => toggleGroup(group.id)}
-              />
-            ))}
+            {visibleGroups.map((group) => {
+              const visibleItems = group.items.filter(
+                (item) => user?.nav[`nav.${item.to.slice(1)}`] !== false
+              );
+              if (visibleItems.length === 0) return null;
+              return (
+                <NavGroupBlock
+                  key={group.id}
+                  group={{ ...group, items: visibleItems }}
+                  open={openGroups.has(group.id)}
+                  onToggle={() => toggleGroup(group.id)}
+                />
+              );
+            })}
           </div>
+
         </nav>
+
+        {/* User info + logout */}
+        {user && (
+          <div className="relative">
+            {navSettingsOpen && (
+              <NavSettingsModal onClose={() => setNavSettingsOpen(false)} />
+            )}
+            <div className="px-3 py-3 border-t border-gray-200 dark:border-slate-800 flex items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-medium text-gray-700 dark:text-slate-300 truncate">{user.username}</p>
+                {user.is_admin && <p className="text-[10px] text-amber-600 dark:text-amber-400">admin</p>}
+              </div>
+              <button
+                onClick={() => setNavSettingsOpen((v) => !v)}
+                title="Налаштування меню"
+                className={
+                  "p-1.5 rounded-lg transition text-sm " +
+                  (navSettingsOpen
+                    ? "bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400"
+                    : "text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-700 dark:hover:text-slate-200")
+                }
+              >
+                🎛️
+              </button>
+              <button
+                onClick={handleLogout}
+                title="Вийти"
+                className="p-1.5 rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-red-500 transition text-sm"
+              >
+                ⏏
+              </button>
+            </div>
+          </div>
+        )}
       </aside>
 
       <div className="flex-1 flex flex-col overflow-hidden">

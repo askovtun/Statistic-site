@@ -116,7 +116,151 @@ def _connect() -> sqlite3.Connection:
         "ON metric_hourly(source, hour_clock)"
     )
 
+    # Multi-vCenter migration: prefix existing unprefixed vcenter moids with the
+    # configured vc1 name so they remain queryable after the multi-vc refactor.
+    _migrate_vcenter_moid_prefix(conn)
+
+    # Auth: allowed users table
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS auth_users ("
+        "username TEXT PRIMARY KEY, "
+        "is_admin INTEGER NOT NULL DEFAULT 0, "
+        "created_at TEXT NOT NULL)"
+    )
+
+    # Auth: per-user nav section visibility (default = visible; store only overrides)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_nav_visibility ("
+        "username TEXT NOT NULL, "
+        "section_id TEXT NOT NULL, "
+        "visible INTEGER NOT NULL DEFAULT 1, "
+        "PRIMARY KEY (username, section_id))"
+    )
+
     return conn
+
+
+# ── Auth helpers ──────────────────────────────────────────────────────────────
+
+def auth_ensure_admins(admin_usernames: list[str]) -> None:
+    """Add any configured ADMIN_USERS that are not yet in auth_users."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        for uname in admin_usernames:
+            conn.execute(
+                "INSERT OR IGNORE INTO auth_users(username, is_admin, created_at) VALUES(?,1,?)",
+                (uname, now),
+            )
+        conn.commit()
+
+
+def auth_list_users() -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT username, is_admin, created_at FROM auth_users ORDER BY is_admin DESC, username"
+        ).fetchall()
+    return [{"username": r[0], "is_admin": bool(r[1]), "created_at": r[2]} for r in rows]
+
+
+def auth_add_user(username: str, is_admin: bool = False) -> dict:
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO auth_users(username, is_admin, created_at) VALUES(?,?,?)",
+            (username.lower(), int(is_admin), now),
+        )
+        conn.commit()
+    return {"username": username.lower(), "is_admin": is_admin, "created_at": now}
+
+
+def auth_delete_user(username: str) -> bool:
+    with _connect() as conn:
+        n = conn.execute("DELETE FROM auth_users WHERE username=?", (username.lower(),)).rowcount
+        conn.commit()
+    return n > 0
+
+
+def auth_set_admin(username: str, is_admin: bool) -> bool:
+    with _connect() as conn:
+        n = conn.execute(
+            "UPDATE auth_users SET is_admin=? WHERE username=?",
+            (int(is_admin), username.lower()),
+        ).rowcount
+        conn.commit()
+    return n > 0
+
+
+def auth_is_allowed(username: str) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM auth_users WHERE username=?", (username.lower(),)
+        ).fetchone()
+    return row is not None
+
+
+def auth_is_admin(username: str) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT is_admin FROM auth_users WHERE username=?", (username.lower(),)
+        ).fetchone()
+    return bool(row and row[0])
+
+
+def nav_get_visibility(username: str) -> dict[str, bool]:
+    """Return {section_id: visible} overrides for the user. Missing = visible."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT section_id, visible FROM user_nav_visibility WHERE username=?",
+            (username.lower(),),
+        ).fetchall()
+    return {r[0]: bool(r[1]) for r in rows}
+
+
+def nav_set_visibility(username: str, section_id: str, visible: bool) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO user_nav_visibility(username, section_id, visible) VALUES(?,?,?)",
+            (username.lower(), section_id, int(visible)),
+        )
+        conn.commit()
+
+
+def nav_reset_visibility(username: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM user_nav_visibility WHERE username=?", (username.lower(),))
+        conn.commit()
+
+
+def _migrate_vcenter_moid_prefix(conn) -> None:
+    """One-time migration: add vCenter name prefix to existing bare moid values."""
+    # Quick exit if already done (O(1) primary-key lookup)
+    done = conn.execute(
+        "SELECT 1 FROM cache WHERE key = 'vcenter_moid_migrated' LIMIT 1"
+    ).fetchone()
+    if done:
+        return
+    from app.config import settings
+    vc_name = settings.vcenter_name  # e.g. "vcsa8t"
+    if not vc_name:
+        return
+    prefix = f"{vc_name}:"
+    n = conn.execute(
+        "UPDATE metric_hourly SET hostid = ? || hostid "
+        "WHERE source = 'vcenter' AND hostid NOT LIKE ?",
+        [prefix, f"{prefix}%"],
+    ).rowcount
+    from datetime import datetime, timezone
+    conn.execute(
+        "INSERT OR REPLACE INTO cache(key, payload, updated_at) VALUES(?,?,?)",
+        ["vcenter_moid_migrated", f'"{vc_name}"', datetime.now(timezone.utc).isoformat()],
+    )
+    if n:
+        import logging
+        logging.getLogger(__name__).info(
+            "Migrated %d metric_hourly rows to prefixed moids (prefix=%s)", n, vc_name
+        )
 
 
 def get(key: str) -> tuple[Any, str] | None:
