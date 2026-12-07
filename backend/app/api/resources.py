@@ -41,8 +41,9 @@ async def get_resources(
         for vm in vms if vm.get("name") in vm_moid_map
     }
 
-    metrics    = metrics_store.get_period_metrics_batch(matched_hostid_map, period_days)
-    vc_metrics = metrics_store.get_vcenter_period_metrics_batch(matched_moid_map, period_days)
+    metrics  = metrics_store.get_period_metrics_batch(matched_hostid_map, period_days)
+    vcpu_map = {vm["name"]: max(1, vm.get("vcpu") or 1) for vm in vms if vm.get("name")}
+    vc_metrics = metrics_store.get_vcenter_period_metrics_batch(matched_moid_map, period_days, vcpu_map)
 
     # Trend analysis: batch, one SQL per period window
     trend_by_hostid = metrics_store.get_trends_and_availability_batch(
