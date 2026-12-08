@@ -11,7 +11,6 @@ import re
 import logging
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
 
 from app.models.schemas import CmdbVcenterDiffItem, CmdbVcenterDiffResponse
 from app.services import db, jira_client, response_cache

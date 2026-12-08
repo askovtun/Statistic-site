@@ -13,7 +13,7 @@ import asyncio
 import re
 import sqlite3
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 import httpx
 
