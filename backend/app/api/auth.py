@@ -1,6 +1,8 @@
 """Authentication endpoints: login + me."""
 from __future__ import annotations
 
+import re as _re
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -74,7 +76,6 @@ async def logout():
 # Top-level group IDs
 _GROUP_SECTIONS = ["dashboard", "cmdb", "resources", "monitoring", "security", "lifecycle", "topology"]
 
-import re as _re
 _NAV_ID_RE = _re.compile(r'^(nav\.[a-z0-9-]+|dashboard|cmdb|resources|monitoring|security|lifecycle|topology)$')
 
 

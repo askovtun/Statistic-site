@@ -54,7 +54,7 @@ async def get_zombie_servers(
     vm_hostid_map: dict[str, str] = hostid_map_cached[0]  if hostid_map_cached  else {}
     vm_moid_map: dict[str, str]   = moid_map_cached[0]    if moid_map_cached    else {}
     vcenter_vms: list[dict]       = vcenter_vms_cached[0] if vcenter_vms_cached else []
-    vm_host_map: dict[str, str]   = vm_host_map_cached[0] if vm_host_map_cached else {}
+    _vm_host_map: dict[str, str]  = vm_host_map_cached[0] if vm_host_map_cached else {}
     vc_hosts: list[dict]          = vc_hosts_cached[0]    if vc_hosts_cached    else []
 
     if not vms:

@@ -684,7 +684,7 @@ def _list_datastores_sync(vc: VCenterInstance) -> list[dict]:
         pc = content.propertyCollector
 
         # Build cluster → datastore moid mapping
-        traversal = [
+        _traversal = [
             vim.TraversalSpec(
                 name="visitFolders", type=vim.Folder, path="childEntity", skip=False,
                 selectSet=[

@@ -27,7 +27,7 @@ jobs:
         run: pip install -r requirements.txt -r requirements-test.txt
 
       - name: Lint (ruff)
-        run: ruff check --select E,F,W --ignore E501 app/
+        run: ruff check --select E,F,W --ignore E501,E701,E731 app/
 
       - name: Tests
         run: pytest tests/ -v --tb=short

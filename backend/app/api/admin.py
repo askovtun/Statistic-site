@@ -1,6 +1,8 @@
 """Admin panel: user management + per-user nav visibility."""
 from __future__ import annotations
 
+import re as _re
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -10,8 +12,6 @@ from app.config import settings
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 ALL_SECTIONS = ["dashboard", "cmdb", "resources", "monitoring", "security", "lifecycle", "topology"]
-
-import re as _re
 _NAV_ID_RE = _re.compile(r'^(nav\.[a-z0-9-]+|dashboard|cmdb|resources|monitoring|security|lifecycle|topology)$')
 
 
