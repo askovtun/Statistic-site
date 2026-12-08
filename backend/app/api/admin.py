@@ -27,15 +27,17 @@ def _require_admin(request: Request) -> str:
 @router.get("/users/search")
 async def search_users(request: Request, q: str = ""):
     _require_admin(request)
-    if not settings.ad_bind_user or not settings.ad_bind_password:
+    bind_user = settings.ad_bind_user or settings.vcenter_user
+    bind_password = settings.ad_bind_password or settings.vcenter_password
+    if not bind_user or not bind_password:
         return []
     return auth_service.search_ad_users(
         q,
         settings.ad_server,
         settings.ad_domain,
         settings.ad_base_dn,
-        settings.ad_bind_user,
-        settings.ad_bind_password,
+        bind_user,
+        bind_password,
     )
 
 

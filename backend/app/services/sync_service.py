@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 # Resource periods offered in the UI — period stats are computed on-the-fly
 # from metric_hourly for any of these.
-PERIODS = (7, 14, 30, 90)
+PERIODS = (1, 3, 7, 14, 30, 90)
 
 _BACKFILL_DAYS = 7  # raw history retention on this Zabbix instance is ~7 days
 _HISTORY_LOOKBACK_SECONDS = 5 * 3600  # covers the 4h sync interval + margin

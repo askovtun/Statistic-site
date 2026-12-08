@@ -223,7 +223,7 @@ def get_trends_and_availability_batch(
     return result
 
 
-def get_vcenter_period_metrics(moid: str, period_days: int, vcpu: int = 1) -> dict[str, float | None]:
+def get_vcenter_period_metrics(moid: str, period_days: int) -> dict[str, float | None]:
     """Aggregate stored vCenter buckets into the period's avg/peak metrics."""
     vals = _aggregate(moid, period_days, "vcenter")
 
@@ -245,17 +245,15 @@ def get_vcenter_period_metrics(moid: str, period_days: int, vcpu: int = 1) -> di
         m["disk_used_pct"] = vals[ITEM_VC_DISK_SPACE]["avg"]
         m["disk_used_pct_max"] = vals[ITEM_VC_DISK_SPACE]["max"]
 
-    # cpu.ready / cpu.costop: daily summation in ms → per-vCPU %
-    # vCenter reports summation across ALL vCPUs, so divide by (864000 × num_vcpus).
-    # 864000 = 4320 samples/day × 20000 ms/sample (1-day interval Id=86400).
-    _vcpus = max(1, vcpu or 1)
+    # cpu.ready / cpu.costop: vCenter stores daily summation ms (intervalId=86400).
+    # 864000 = 4320 samples/day × 20000 ms/sample / 100.  Gives %.
     if ITEM_VC_CPU_READY in vals:
         raw = vals[ITEM_VC_CPU_READY]["avg"]
-        m["cpu_ready_pct"] = raw / (864000.0 * _vcpus) if raw is not None else None
+        m["cpu_ready_pct"] = raw / 864000.0 if raw is not None else None
 
     if ITEM_VC_CPU_COSTOP in vals:
         raw = vals[ITEM_VC_CPU_COSTOP]["avg"]
-        m["cpu_costop_pct"] = raw / (864000.0 * _vcpus) if raw is not None else None
+        m["cpu_costop_pct"] = raw / 864000.0 if raw is not None else None
 
     if ITEM_VC_MEM_BALLOON in vals:
         m["mem_balloon_kb"] = vals[ITEM_VC_MEM_BALLOON]["avg"]
@@ -343,11 +341,9 @@ def get_vm_cpu_ready_by_host(
     vm_moid_map: dict[str, str],
     vm_host_map: dict[str, str],
     period_days: int,
-    vcpu_moid_map: dict[str, int] | None = None,
 ) -> dict[str, dict]:
     """Aggregate VM CPU Ready % and Co-Stop % per ESXi host.
 
-    vcpu_moid_map: {prefixed_moid: num_vcpus} — divides summation ms by vcpu count per VM.
     Returns {host_moid: {vm_count, vms_with_data, avg_cpu_ready_pct, max_cpu_ready_pct,
                           avg_cpu_costop_pct, max_cpu_costop_pct}}.
     """
@@ -368,8 +364,6 @@ def get_vm_cpu_ready_by_host(
     moids = list(moid_to_host.keys())
     placeholders = ",".join("?" * len(moids))
 
-    _vcpu_m = vcpu_moid_map or {}
-
     def _query_metric(metric_key: str) -> dict[str, float]:
         with db._connect() as conn:
             rows = conn.execute(
@@ -379,7 +373,7 @@ def get_vm_cpu_ready_by_host(
                 f"AND hour_clock >= ? AND num > 0 GROUP BY hostid",
                 [metric_key, *moids, cutoff],
             ).fetchall()
-        return {r[0]: r[1] / (864000.0 * max(1, _vcpu_m.get(r[0]) or 1)) for r in rows}
+        return {r[0]: r[1] / 864000.0 for r in rows}
 
     vm_ready = _query_metric(ITEM_VC_CPU_READY)
     vm_costop = _query_metric(ITEM_VC_CPU_COSTOP)
@@ -542,13 +536,8 @@ def get_period_metrics_batch(
 def get_vcenter_period_metrics_batch(
     moid_map: dict[str, str],
     period_days: int,
-    vcpu_map: dict[str, int] | None = None,
 ) -> dict[str, dict]:
-    """Batch version of get_vcenter_period_metrics — one SQL query for all VMs.
-
-    vcpu_map: {vm_name: num_vcpus} — required for correct CPU Ready % calculation.
-    cpu.ready.summation is total across ALL vCPUs, so result must be divided by vcpu count.
-    """
+    """Batch version of get_vcenter_period_metrics — one SQL query for all VMs."""
     if not moid_map:
         return {}
 
@@ -592,14 +581,13 @@ def get_vcenter_period_metrics_batch(
             m["disk_used_pct"] = vals[ITEM_VC_DISK_SPACE]["avg"]
             m["disk_used_pct_max"] = vals[ITEM_VC_DISK_SPACE]["max"]
 
-        _vcpus = max(1, (vcpu_map or {}).get(vm_name) or 1)
         if ITEM_VC_CPU_READY in vals:
             raw = vals[ITEM_VC_CPU_READY]["avg"]
-            m["cpu_ready_pct"] = raw / (864000.0 * _vcpus) if raw is not None else None
+            m["cpu_ready_pct"] = raw / 864000.0 if raw is not None else None
 
         if ITEM_VC_CPU_COSTOP in vals:
             raw = vals[ITEM_VC_CPU_COSTOP]["avg"]
-            m["cpu_costop_pct"] = raw / (864000.0 * _vcpus) if raw is not None else None
+            m["cpu_costop_pct"] = raw / 864000.0 if raw is not None else None
 
         if ITEM_VC_MEM_BALLOON in vals:
             m["mem_balloon_kb"] = vals[ITEM_VC_MEM_BALLOON]["avg"]

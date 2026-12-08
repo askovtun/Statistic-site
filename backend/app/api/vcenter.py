@@ -113,8 +113,7 @@ async def get_vcenter_health(
     }
 
     # Batch fetch all metrics in one SQL query instead of N individual queries
-    vcpu_map = {vm.get("name", ""): max(1, vm.get("vcpu") or 1) for vm in vms if vm.get("name", "").upper().startswith("VM-")}
-    batch_metrics = metrics_store.get_vcenter_period_metrics_batch(matched_moid_map, period_days, vcpu_map)
+    batch_metrics = metrics_store.get_vcenter_period_metrics_batch(matched_moid_map, period_days)
 
     items: list[VCenterHealthItem] = []
     for vm in vms:
@@ -209,14 +208,8 @@ async def get_vcenter_hosts(
     vm_moid_map: dict[str, str] = moid_map_cached[0]
     vm_host_map: dict[str, str] = vm_host_cached[0] if vm_host_cached else {}
 
-    # Build vcpu per moid map for correct CPU Ready % (summation ÷ num_vcpus)
-    vcpu_moid_map = {
-        vm_moid_map[vm.get("name", "")]: max(1, vm.get("vcpu") or 1)
-        for vm in vms_list
-        if vm.get("name", "") in vm_moid_map
-    }
     # Batch SQL: aggregate VM CPU Ready per host (one query)
-    host_ready = metrics_store.get_vm_cpu_ready_by_host(vm_moid_map, vm_host_map, period_days, vcpu_moid_map)
+    host_ready = metrics_store.get_vm_cpu_ready_by_host(vm_moid_map, vm_host_map, period_days)
 
     # Sum vCPUs per host from CMDB VM data
     host_vcpus: dict[str, int] = {}

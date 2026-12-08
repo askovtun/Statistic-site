@@ -1279,6 +1279,8 @@ export const api = {
     apiPostJson<LoginResponse>("/api/auth/login", { username, password }),
   authMe: (token: string) =>
     apiWithToken<MeResponse>("GET", "/api/auth/me", token),
+  authMeAnon: () =>
+    apiFetch<MeResponse>("/api/auth/me"),
   authLogout: (token: string) =>
     apiWithToken<{ ok: boolean }>("POST", "/api/auth/logout", token),
 

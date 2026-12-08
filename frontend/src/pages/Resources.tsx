@@ -100,7 +100,7 @@ export default function Resources() {
 
   const [days, setDaysState] = useState(() => {
     const d = Number(searchParams.get("days"));
-    return [7, 14, 30, 60, 90].includes(d) ? d : 30;
+    return [1, 3, 7, 14, 30, 90].includes(d) ? d : 30;
   });
   const [filter, setFilterState] = useState<ResourceItem["resource_status"] | "all" | "needs_attention">(() => {
     const f = searchParams.get("filter") ?? "all";
@@ -304,6 +304,8 @@ export default function Resources() {
               onChange={(e) => setDays(Number(e.target.value))}
               className="border border-gray-300 rounded px-2 py-1 text-sm"
             >
+              <option value={1}>1 день</option>
+              <option value={3}>3 дні</option>
               <option value={7}>7 днів</option>
               <option value={14}>14 днів</option>
               <option value={30}>30 днів</option>

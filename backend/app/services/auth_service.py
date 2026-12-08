@@ -65,7 +65,7 @@ def search_ad_users(query: str, ad_server: str, ad_domain: str, ad_base_dn: str,
         conn.unbind()
         return results
     except Exception as exc:
-        log.debug("AD search failed: %s", exc)
+        log.warning("AD search failed (server=%s bind_user=%s): %s", ad_server, bind_user, exc)
         return []
 
 

@@ -214,7 +214,7 @@ Invoke-Command -Session $s -ArgumentList $IISSiteName, $AppPoolName, $FrontendDe
     Start-Website    $site -ErrorAction SilentlyContinue
     Write-Host "  IIS OK" -ForegroundColor Green
 
-    # Task Scheduler
+    # Task Scheduler — stop task first, then kill any lingering uvicorn processes
     $ps  = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $psArg = "-NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$bd\start_backend.ps1`""
     $ex  = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
@@ -222,6 +222,16 @@ Invoke-Command -Session $s -ArgumentList $IISSiteName, $AppPoolName, $FrontendDe
         Stop-ScheduledTask $task -ErrorAction SilentlyContinue
         Unregister-ScheduledTask $task -Confirm:$false
     }
+    # Kill any uvicorn/Python process still holding the backend port so the new one can bind.
+    # Stop-ScheduledTask only stops the PowerShell watchdog, not the uvicorn child it spawned.
+    $portPids = (netstat -ano | findstr ":$($port) ") -replace '.*\s+(\d+)\s*$', '$1' | Select-Object -Unique
+    foreach ($pid_ in $portPids) {
+        if ($pid_ -match '^\d+$') {
+            Stop-Process -Id ([int]$pid_) -Force -ErrorAction SilentlyContinue
+            Write-Host ("  Killed old process PID=" + $pid_ + " on port " + $port)
+        }
+    }
+    Start-Sleep -Milliseconds 500
     $action    = New-ScheduledTaskAction -Execute $ps -Argument $psArg
     $trigger   = New-ScheduledTaskTrigger -AtStartup
     $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)
