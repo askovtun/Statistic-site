@@ -22,6 +22,10 @@ _mem_cache: dict[str, tuple[Any, str]] = {}
 def _connect() -> sqlite3.Connection:
     _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(_DB_PATH)
+    # WAL mode: multiple readers don't block each other and don't block writers.
+    # NORMAL sync: safe enough for a cache DB (not a financial ledger).
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS cache ("
         "key TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)"

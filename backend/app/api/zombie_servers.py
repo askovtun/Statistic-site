@@ -21,7 +21,7 @@ from app.services import db, metrics_store, response_cache
 
 router = APIRouter(tags=["zombie-servers"])
 
-_CACHE_TTL = 300  # 5 minutes
+_CACHE_TTL = 4 * 3600  # data only changes on sync (~4 h interval)
 
 # ── Thresholds ────────────────────────────────────────────────────────────────
 CPU_AVG_THRESHOLD  = 3.0    # avg CPU below this → suspect

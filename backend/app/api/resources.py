@@ -6,7 +6,7 @@ from app.services.sync_service import PERIODS
 router = APIRouter(tags=["resources"])
 
 _NOT_SYNCED = "Дані ще не синхронізовано. Натисніть «Оновити дані»."
-_CACHE_TTL  = 300  # 5 minutes
+_CACHE_TTL  = 4 * 3600  # data only changes on sync (~4 h interval)
 
 
 @router.get("/resources", response_model=ResourceResponse)

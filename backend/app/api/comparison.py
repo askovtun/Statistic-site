@@ -5,7 +5,7 @@ from app.services import analyzer, db, response_cache
 router = APIRouter(tags=["comparison"])
 
 _NOT_SYNCED = "Дані ще не синхронізовано. Натисніть «Оновити дані»."
-_CACHE_TTL  = 300
+_CACHE_TTL  = 4 * 3600  # data only changes on sync (~4 h interval)
 
 
 @router.get("/comparison", response_model=ComparisonResponse)

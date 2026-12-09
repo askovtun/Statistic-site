@@ -347,6 +347,92 @@ async def _sync_vcenter_metrics(vm_moids: dict[str, str], vcenter_vms: list[dict
     await asyncio.to_thread(metrics_store.record_hours, rows)
 
 
+async def _prewarm_response_cache() -> None:
+    """Pre-compute heavy endpoint results right after sync so the first request is instant.
+
+    Called immediately after response_cache.clear(). Runs in the background —
+    any failure is logged and swallowed so it never breaks the sync cycle.
+    """
+    t0 = asyncio.get_event_loop().time()
+    warmed = 0
+
+    try:
+        vms_cached = db.get("vms")
+        if not vms_cached:
+            return
+        vms, updated_at = vms_cached
+
+        # ── Comparison (CMDB vs Zabbix) ───────────────────────────────────────
+        try:
+            hosts_cached = db.get("zabbix_hosts")
+            phys_cached  = db.get("physical_servers")
+            if hosts_cached:
+                zabbix_hosts, _ = hosts_cached
+                physical_servers = phys_cached[0] if phys_cached else []
+                resp = analyzer.build_comparison(vms, zabbix_hosts, physical_servers)
+                resp.synced_at = updated_at
+                response_cache.put("comparison", resp)
+                warmed += 1
+        except Exception:
+            log.warning("Pre-warm comparison failed", exc_info=True)
+
+        # ── Clusters (licensing) ──────────────────────────────────────────────
+        try:
+            clusters_cached = db.get("clusters")
+            if clusters_cached:
+                clusters, _ = clusters_cached
+                resp = analyzer.build_clusters(clusters, vms)
+                resp.synced_at = updated_at
+                response_cache.put("clusters", resp)
+                warmed += 1
+        except Exception:
+            log.warning("Pre-warm clusters failed", exc_info=True)
+
+        # ── Resources for most-used periods ──────────────────────────────────
+        hostid_map_cached = db.get("vm_hostid_map")
+        moid_map_cached   = db.get("vm_moid_map")
+        if hostid_map_cached:
+            vm_hostid_map = hostid_map_cached[0]
+            vm_moid_map   = moid_map_cached[0] if moid_map_cached else {}
+            matched_hostid_map = {
+                vm["name"]: vm_hostid_map[vm["name"]]
+                for vm in vms if vm.get("name") in vm_hostid_map
+            }
+            matched_moid_map = {
+                vm["name"]: vm_moid_map[vm["name"]]
+                for vm in vms if vm.get("name") in vm_moid_map
+            }
+            for period_days in (7, 30):
+                try:
+                    metrics_data = await asyncio.to_thread(
+                        metrics_store.get_period_metrics_batch, matched_hostid_map, period_days
+                    )
+                    vc_metrics = await asyncio.to_thread(
+                        metrics_store.get_vcenter_period_metrics_batch, matched_moid_map, period_days
+                    )
+                    trend_by_hostid = await asyncio.to_thread(
+                        metrics_store.get_trends_and_availability_batch,
+                        list(matched_hostid_map.values()), period_days,
+                    )
+                    trend_data = {
+                        name: trend_by_hostid[hid]
+                        for name, hid in matched_hostid_map.items()
+                        if hid in trend_by_hostid
+                    }
+                    resp = analyzer.build_resources(vms, metrics_data, vc_metrics, trend_data)
+                    resp.synced_at = updated_at
+                    response_cache.put(f"resources:{period_days}", resp)
+                    warmed += 1
+                except Exception:
+                    log.warning("Pre-warm resources:%d failed", period_days, exc_info=True)
+
+    except Exception:
+        log.warning("Response cache pre-warm failed", exc_info=True)
+    else:
+        elapsed = asyncio.get_event_loop().time() - t0
+        log.info("Response cache pre-warmed: %d keys in %.1fs", warmed, elapsed)
+
+
 async def sync_all(force_metadata: bool = False) -> dict:
     """Run one sync cycle.
 
@@ -509,6 +595,7 @@ async def sync_all(force_metadata: bool = False) -> dict:
             do_metadata, len(all_hostids), len(vm_moids),
         )
         response_cache.clear()
+        await _prewarm_response_cache()
         return {
             "status": "ok",
             "metadata_refreshed": do_metadata,
