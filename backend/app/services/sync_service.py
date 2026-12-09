@@ -388,6 +388,27 @@ async def _prewarm_response_cache() -> None:
         except Exception:
             log.warning("Pre-warm clusters failed", exc_info=True)
 
+        # ── Physical servers ──────────────────────────────────────────────────
+        try:
+            servers_cached = db.get("physical_servers")
+            hostid_map_cached = db.get("phys_hostid_map")
+            if servers_cached and hostid_map_cached:
+                servers, _ = servers_cached
+                phys_hostid_map = hostid_map_cached[0]
+                matched_phys_map = {
+                    s["name"]: phys_hostid_map[s["name"]]
+                    for s in servers if s.get("name") in phys_hostid_map
+                }
+                phys_metrics = await asyncio.to_thread(
+                    metrics_store.get_period_metrics_batch, matched_phys_map, 30
+                )
+                resp = analyzer.build_physical_servers(servers, phys_metrics)
+                resp.synced_at = updated_at
+                response_cache.put("physical-servers:30", resp)
+                warmed += 1
+        except Exception:
+            log.warning("Pre-warm physical-servers failed", exc_info=True)
+
         # ── Resources for most-used periods ──────────────────────────────────
         hostid_map_cached = db.get("vm_hostid_map")
         moid_map_cached   = db.get("vm_moid_map")

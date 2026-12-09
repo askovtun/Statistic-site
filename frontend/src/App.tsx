@@ -51,7 +51,8 @@ import HelpPage from "./pages/HelpPage";
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 5 * 60 * 1000,
+      staleTime: 4 * 60 * 60 * 1000,  // 4h — matches backend sync interval
+      gcTime:    4 * 60 * 60 * 1000,  // keep in browser cache for 4h
       retry: 1,
     },
   },
