@@ -12,6 +12,7 @@
 - [Джерела даних](#джерела-даних)
 - [Запуск та деплой](#запуск-та-деплой)
 - [Автозапуск](#автозапуск)
+- [Автентифікація](#автентифікація)
 - [Безпека](#безпека)
 - [Тести та CI](#тести-та-ci)
 - [Домовленості та рішення](#домовленості-та-рішення)
@@ -61,7 +62,7 @@
 
 **Backend:** Python 3.12, FastAPI, uvicorn, httpx, pyVmomi, pydantic-settings  
 **Frontend:** React 19, TypeScript, Vite 8, TailwindCSS v4, @tanstack/react-query, recharts, xlsx (SheetJS), @xyflow/react  
-**Кеш:** SQLite (`backend/data/cache.db`) + in-memory mirror; `response_cache` (TTL 300с) для ендпоінтів  
+**Кеш:** SQLite (`backend/data/cache.db`) + in-memory mirror; `response_cache` (TTL 4 год) для ендпоінтів; SQLite WAL mode; pre-warming після кожного синку  
 **NVD CVE DB:** SQLite `backend/nvd.db` — завантажується вручну: `python download_nvd.py` (~13 хв, ~250K CVE); інкрементальне оновлення: `python download_nvd.py --update`
 
 ---
@@ -93,46 +94,84 @@ cd frontend
 npm run dev   # порт 5173, proxy /api → localhost:8000
 ```
 
-### Production (statistic.loc / IIS)
+### Production (CO-ISKRA.epicentrk.ua)
 
 ```powershell
-cd frontend
-npm run build
-# Скопіювати dist/index.html та dist/assets/ → C:\inetpub\wwwroot\Statistic-site\
-# НЕ чіпати: web.config, favicon.svg, icons.svg
+# З кореня репо — деплоїть фронтенд + бекенд на CO-ISKRA через PSSession:
+.\deploy-co-iskra.ps1
 ```
 
-**IIS root:** `C:\inetpub\wwwroot\Statistic-site\`  
-**Backend:** слухає тільки `127.0.0.1:8000`, IIS проксує через ARR
+Скрипт автоматично:
+- Копіює `frontend/dist/` → `C:\inetpub\wwwroot\statistic-site\`
+- Копіює `backend/app/` та `.env` → `C:\StatisticSite\backend\`
+- Вбиває старий процес на порту 8000
+- Перезапускає Task Scheduler задачу `StatisticBackend`
+- Перевіряє `/api/health`
+
+**IIS root:** `C:\inetpub\wwwroot\statistic-site\`  
+**Backend:** `C:\StatisticSite\backend\`, слухає `127.0.0.1:8000`
 
 ### Конфігурація
 
 Файл `backend/.env` (не комітити):
 
 ```env
-JIRA_URL=https://jira.example.com
+JIRA_URL=https://jira.epicentrk.ua
 JIRA_USER=...
 JIRA_PASSWORD=...
 JIRA_SCHEMA_ID=3
 JIRA_VM_TYPE_ID=86
-ZABBIX_URL=https://zabbix.example.com
+ZABBIX_URL=https://zabbix.epicentrk.ua
 ZABBIX_API_TOKEN=...
-VCENTER_HOST=vcenter.example.com
-VCENTER_USER=...
+VCENTER_HOST=vcsa8t.vm.epi.local
+VCENTER_USER=a.kovtun@vm.epi.local
 VCENTER_PASSWORD=...
-CORS_ORIGINS=http://localhost:5173
+VCENTER_NAME=vcsa8t
+AD_SERVER=epicentrk.ua
+AD_DOMAIN=epicentrk.ua
+AD_BASE_DN=DC=epicentrk,DC=ua
+AD_BIND_USER=iskra.svc
+AD_BIND_PASSWORD=...
+JWT_SECRET=...
+JWT_EXPIRE_HOURS=8
+ADMIN_USERS=a.kovtun
+CORS_ORIGINS=http://co-iskra.epicentrk.ua
 ```
 
 ---
 
 ## Автозапуск
 
-Після перезавантаження сервера запускається через **Task Scheduler** (AtLogOn для `a.kovtun`):
+Task Scheduler на `CO-ISKRA.epicentrk.ua` (AtLogOn для `a.kovtun`):
 
-| Завдання | Скрипт | Затримка |
-|----------|--------|----------|
-| `StatisticBackend` | `statistic_start_backend.ps1` | — |
-| `StatisticFrontendDev` | `statistic_start_frontend.ps1` | 5 с |
+| Завдання | Скрипт |
+|----------|--------|
+| `StatisticBackend` | `C:\StatisticSite\backend\start_backend.ps1` |
+
+---
+
+## Автентифікація
+
+**Метод:** Active Directory LDAP bind + JWT (Bearer token, 8 год).  
+**Без логіну — не пускати.** Всі `/api/*` ендпоінти захищені (крім `/api/auth/*`, `/api/health`).
+
+### Файли
+
+| Файл | Роль |
+|------|------|
+| `backend/app/services/auth_service.py` | LDAP validate_ad + JWT encode/decode + search_ad_users |
+| `backend/app/api/auth.py` | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` |
+| `backend/app/api/admin.py` | Управління користувачами, навігація per-user |
+| `frontend/src/context/AuthContext.tsx` | JWT у localStorage, `user` state |
+| `frontend/src/components/ProtectedRoute.tsx` | Redirect → `/login` якщо `user=null` |
+| `frontend/src/pages/LoginPage.tsx` | Форма логіну |
+| `frontend/src/pages/AdminPage.tsx` | Адмін-панель (⚙️ кнопка у хедері) |
+
+### Додавання користувача
+
+1. Відкрити `http://co-iskra.epicentrk.ua` → увійти під `a.kovtun`
+2. Натиснути ⚙️ → "Додати користувача" → ввести AD логін (autocomplete із AD)
+3. Або напряму: `POST /api/admin/users` з Bearer-токеном
 
 ---
 
@@ -287,3 +326,42 @@ pytest tests/ -v
 **Чому:** Нові VM одразу після створення ще в процесі налаштування. Тиждень — достатній час щоб VM була готова до внесення в CMDB.
 
 **Реалізація:** `config.createDate` читається через pyVmomi PropertyCollector (batch, один SOAP-запит на всі VM).
+
+---
+
+### 2026-12 — Автентифікація: AD LDAP + JWT замість Windows Auth IIS
+
+**Проблема:** Windows Auth через IIS (NTLM/Kerberos) не давав можливості керувати доступом — будь-який AD-користувач міг зайти. Також не показувало ім'я у UI.
+
+**Рішення:** FastAPI JWT middleware + AD LDAP bind для перевірки пароля. Список дозволених користувачів зберігається у SQLite (таблиця `auth_users`). Адміністратор додає через UI-панель ⚙️.
+
+**Деталі:** `auth_service.validate_ad()` робить LDAP bind на `epicentrk.ua:389` з UPN `username@epicentrk.ua`. При успіху видає JWT на 8 годин. `decode_token()` при кожному запиті перевіряє підпис + expiry. Дозволені користувачі перевіряються через `auth_is_allowed()` → SQLite.
+
+**Autocomplete у пошуку AD:** `search_ad_users()` підключається сервісним акаунтом `AD_BIND_USER` і робить `(&(objectClass=user)(sAMAccountName=*q*))`.
+
+---
+
+### 2026-12 — Продуктивність: pre-warming кешу + SQLite WAL + 4h TTL
+
+**Проблема:** Після кожного синку (кожні 4 год) `response_cache.clear()` знищував весь кеш. Перший запит на будь-яку сторінку = SQL-агрегація по мільйонах рядків + Python-обробка 1468 VM → 3–10 секунд очікування.
+
+**Рішення:**
+1. `_prewarm_response_cache()` у `sync_service.py` — одразу після `response_cache.clear()` попередньо рахує і кешує: comparison, clusters, resources:7, resources:30, physical-servers:30.
+2. SQLite WAL mode (`PRAGMA journal_mode=WAL`) — паралельні читачі не блокують один одного.
+3. TTL ендпоінтів підняти з 300с → 4 год (`resources`, `comparison`, `clusters`, `zombie-servers`, `physical-servers`) — дані змінюються тільки при синку.
+4. React Query `staleTime` + `gcTime` = 4 год — переходи між сторінками не тригерять повторний запит.
+
+**Результат:** перший користувач після синку відкриває головні сторінки миттєво; навігація між сторінками — без "Завантаження..." протягом 4 годин.
+
+---
+
+### 2026-12 — Деплой: deploy-co-iskra.ps1 замість ручного копіювання
+
+**Рішення:** Скрипт `deploy-co-iskra.ps1` у корені репо повністю автоматизує деплой:
+- PSSession на `CO-ISKRA.epicentrk.ua`
+- Копіює frontend dist + backend app + .env
+- pip install requirements
+- Вбиває старий процес на порту 8000, перезапускає Task Scheduler задачу
+- Перевіряє `/api/health`
+
+**Запуск:** `.\deploy-co-iskra.ps1` з будь-якого місця в репо (від `a.kovtun` на машині з доступом до CO-ISKRA).

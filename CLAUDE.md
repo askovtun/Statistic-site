@@ -3,7 +3,7 @@
 ## SECURITY — обов'язково
 
 **НІКОЛИ не виводь і не повторюй у відповіді значення секретів із `.env` файлу:**
-`JIRA_PASSWORD`, `ZABBIX_PASSWORD`, `ZABBIX_API_TOKEN`, `VCENTER_PASSWORD`.
+`JIRA_PASSWORD`, `ZABBIX_PASSWORD`, `ZABBIX_API_TOKEN`, `VCENTER_PASSWORD`, `JIRA_TOKEN`, `VCENTER_PASSWORD`, `AD_BIND_PASSWORD`, `JWT_SECRET`.
 Навіть якщо вони видні у виводі інструментів — не дублюй їх у тексті відповіді.
 
 ---
@@ -75,10 +75,62 @@ npm run build
 IIS-сайт: `C:\inetpub\wwwroot\Statistic-site\`
 Backend для production слухає на порту 8000 (налаштовано в `.env.production`: `VITE_API_URL=http://statistic.loc:8000`).
 
-## Автозапуск (Task Scheduler)
+## Поточний production-сервер (2026-12)
 
-- `StatisticBackend` — AtLogOn для `a.kovtun`, запускає `C:\Users\a.kovtun\statistic_start_backend.ps1`
-- `StatisticFrontendDev` — AtLogOn для `a.kovtun`, 5 с затримка, запускає `C:\Users\a.kovtun\statistic_start_frontend.ps1`
+**Сервер:** `CO-ISKRA.epicentrk.ua`  
+**URL:** `http://co-iskra.epicentrk.ua` (HTTP, немає TLS)  
+**IIS root:** `C:\inetpub\wwwroot\statistic-site\`  
+**Backend:** `C:\StatisticSite\backend\`  
+**Деплой:** `.\deploy-co-iskra.ps1` з кореня репо (PowerShell, запускати локально)
+
+### Автозапуск (Task Scheduler на CO-ISKRA)
+
+- `StatisticBackend` — AtLogOn для `a.kovtun`, запускає `C:\StatisticSite\backend\start_backend.ps1`
+  - Вбиває процес на порту 8000 перед запуском (вбудовано в скрипт)
+  - Запускає: `uvicorn app.main:app --host 127.0.0.1 --port 8000`
+
+## Автентифікація (AD + JWT, 2026-12)
+
+**Принцип:** AD LDAP bind на `epicentrk.ua`, JWT-токен 8 годин.  
+**Не пускати без логіну** — `auth_enabled = True` коли задані `AD_SERVER` + `JWT_SECRET`.
+
+### Ключові файли
+
+| Файл | Роль |
+|------|------|
+| `backend/app/services/auth_service.py` | LDAP validate + JWT encode/decode + AD user search |
+| `backend/app/api/auth.py` | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` |
+| `backend/app/api/admin.py` | Управління користувачами + навігація |
+| `frontend/src/context/AuthContext.tsx` | JWT у localStorage, `user` state |
+| `frontend/src/components/ProtectedRoute.tsx` | Redirect → `/login` якщо `user=null` |
+| `frontend/src/pages/LoginPage.tsx` | Форма логіну |
+| `frontend/src/pages/AdminPage.tsx` | Адмін-панель (шестерня ⚙️ біля назви) |
+
+### `.env` змінні для auth
+
+```env
+AD_SERVER=epicentrk.ua
+AD_DOMAIN=epicentrk.ua
+AD_BASE_DN=DC=epicentrk,DC=ua
+AD_BIND_USER=iskra.svc          # сервісний акаунт для пошуку по AD
+AD_BIND_PASSWORD=...            # його пароль
+JWT_SECRET=...                  # довільний random hex (python -c "import secrets; print(secrets.token_hex(32))")
+JWT_EXPIRE_HOURS=8
+ADMIN_USERS=a.kovtun            # через кому, автоматично додаються як адміни при старті
+```
+
+### Middleware логіка (`main.py`)
+
+```
+auth_enabled = bool(AD_SERVER and JWT_SECRET)
+  True  → перевіряє Bearer-токен на всіх /api/* крім /api/auth/*, /api/health
+  False → username="anonymous" (для локальної розробки без AD)
+```
+
+### AD пошук користувачів (autocomplete в адмін-панелі)
+
+`GET /api/admin/users/search?q=...` → `auth_service.search_ad_users()`.  
+Fallback: `AD_BIND_USER` → `vcenter_user` якщо `ad_bind_user` порожній.
 
 ## Конвенції
 
@@ -96,6 +148,29 @@ Backend для production слухає на порту 8000 (налаштова�
 - `s.config.guestFullName` → fallback із .vmx конфігу (напр. "Ubuntu Linux (64-bit)")
 
 Якщо Tools встановлено, але версія все одно "Ubuntu Linux (64-bit)" — гостьовий тип VM у vSphere виставлений як generic і Tools не уточнює версію. Єдиний спосіб отримати точну версію без Tools — через Zabbix `system.uname`.
+
+## Продуктивність кешу (2026-12)
+
+### Backend response cache
+
+| Параметр | Значення | Коментар |
+|----------|---------|---------|
+| TTL важких ендпоінтів | **4 години** | resources, comparison, clusters, zombie-servers, physical-servers |
+| SQLite WAL mode | ввімкнено | паралельні читачі не блокують один одного |
+| Pre-warming | після кожного синку | `sync_service._prewarm_response_cache()` одразу після `response_cache.clear()` |
+
+**Pre-warming охоплює:** comparison, clusters, resources:7, resources:30, physical-servers:30.  
+**Ефект:** перший користувач після синку відкриває сторінку миттєво.
+
+### Frontend React Query
+
+| Параметр | Значення |
+|---------|---------|
+| `staleTime` | 4 години |
+| `gcTime` | 4 години |
+| `retry` | 1 |
+
+**Ефект:** переходи між сторінками не тригерять повторний запит протягом 4 годин.
 
 ## ОС lifecycle (os_lifecycle.py)
 
